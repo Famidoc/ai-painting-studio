@@ -214,8 +214,11 @@ input:focus, select:focus, textarea:focus {
    ========================================================================== */
 .unlock-view {
   min-height: 100dvh;
-  display: grid;
-  place-items: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
   padding: 20px;
   background:
     radial-gradient(circle at 20% 20%, rgba(245, 185, 66, 0.12), transparent 45%),
@@ -1355,6 +1358,44 @@ dialog::backdrop {
   box-shadow: 0 10px 25px rgba(0, 0, 0, 0.4);
   font-size: 0.86rem;
   font-weight: 500;
+}
+
+.checkbox-field {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 0.86rem;
+  color: var(--text-main);
+  cursor: pointer;
+}
+
+.checkbox-field input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--accent-gold);
+  flex-shrink: 0;
+}
+
+#cloudSyncBtn.is-syncing {
+  border-color: var(--accent-cyan);
+  color: var(--accent-cyan);
+  animation: syncPulse 1.2s ease-in-out infinite;
+}
+
+@keyframes syncPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.58; }
+}
+
+.studio-footer {
+  width: 100%;
+  text-align: center;
+  padding: 16px 14px 24px;
+  border-top: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  letter-spacing: 0.03em;
 }
 
 /* ==========================================================================

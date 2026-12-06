@@ -6,6 +6,7 @@ const CFG_STORAGE_KEY = 'ai_painting_studio_cfg_v1';
 const DATA_CACHE_KEY = 'ai_painting_studio_data_v1';
 const BASKET_STORAGE_KEY = 'ai_painting_studio_basket_v1';
 const THEME_STORAGE_KEY = 'ai_painting_studio_theme_v1';
+const AUTO_SYNC_CHECK_KEY = 'ai_painting_studio_last_auto_check_v1';
 
 const CATEGORY_LABELS = {
   style: '畫風媒材',
@@ -22,7 +23,8 @@ const state = {
     gasUrl: '',
     token: '',
     geminiKey: '',
-    geminiModel: 'gemini-2.5-flash'
+    geminiModel: 'gemini-2.5-flash',
+    autoWeeklySync: true
   },
   mode: 'private',
   works: [],
@@ -396,11 +398,90 @@ function hydrateDataPayload(payload) {
 
   $('worksCountBadge').textContent = `${state.works.length} 件`;
   $('settingsAccessMode').textContent = state.mode;
+  const lastSyncEl = $('settingsLastSyncAt');
+  if (lastSyncEl) {
+    const iso = state.config?.LAST_SYNC_AT;
+    lastSyncEl.textContent = iso ? new Date(iso).toLocaleString('zh-TW') : '尚未記錄';
+  }
   populateBlockLabelOptions();
   applyGalleryFilters();
   renderCopilot();
   renderLearningStudio();
   updateBasketUI();
+}
+
+let isCloudSyncing = false;
+
+function getLatestMondayStartMs() {
+  const now = new Date();
+  const day = now.getDay(); // 0=Sun, 1=Mon, ...
+  const diffToMon = (day + 6) % 7;
+  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - diffToMon, 0, 0, 0, 0);
+  return monday.getTime();
+}
+
+async function runCloudSync({ silent = false } = {}) {
+  if (isCloudSyncing || !state.cfg.gasUrl || !state.cfg.token) return;
+  isCloudSyncing = true;
+  const btn = $('cloudSyncBtn');
+  const prevHtml = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.classList.add('is-syncing');
+    btn.textContent = '⏳ 同步中...';
+  }
+
+  let totalProcessed = 0;
+  let totalWorks = state.works.length;
+  let allNewTitles = [];
+
+  try {
+    for (let round = 0; round < 20; round++) {
+      const url = `${state.cfg.gasUrl}?action=syncNew&limit=10&token=${encodeURIComponent(state.cfg.token)}`;
+      const res = await fetch(url);
+      const data = await res.json();
+      if (!data.ok) {
+        throw new Error(data.error || '雲端同步失敗');
+      }
+      totalProcessed += data.processed || 0;
+      totalWorks = data.totalWorks || totalWorks;
+      if (Array.isArray(data.newTitles)) {
+        allNewTitles = allNewTitles.concat(data.newTitles);
+      }
+      if (!data.remaining || data.remaining <= 0) break;
+    }
+
+    localStorage.setItem(AUTO_SYNC_CHECK_KEY, String(Date.now()));
+    await fetchLiveFromGas(false);
+
+    if (totalProcessed > 0) {
+      const preview = allNewTitles.slice(0, 2).join('、');
+      showToast(`☁️ 雲端同步完成！新增/更新 ${totalProcessed} 篇（${preview}，共 ${totalWorks} 件）`);
+    } else if (!silent) {
+      showToast(`☁️ 已是最新狀態（共 ${totalWorks} 件作品，無新異動）`);
+    }
+  } catch (err) {
+    if (!silent) {
+      showToast(`同步失敗：${err.message}`);
+    }
+  } finally {
+    isCloudSyncing = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.classList.remove('is-syncing');
+      btn.innerHTML = prevHtml;
+    }
+  }
+}
+
+function maybeAutoWeeklySync() {
+  if (state.cfg.autoWeeklySync === false) return;
+  const mondayMs = getLatestMondayStartMs();
+  const lastCheckMs = Number(localStorage.getItem(AUTO_SYNC_CHECK_KEY) || 0);
+  const cloudSyncMs = state.config?.LAST_SYNC_AT ? Date.parse(state.config.LAST_SYNC_AT) : 0;
+  if (lastCheckMs < mondayMs && cloudSyncMs < mondayMs) {
+    runCloudSync({ silent: true });
+  }
 }
 
 async function fetchLiveFromGas(showFeedback = false) {
@@ -426,8 +507,10 @@ async function enterStudio() {
   if (cachedRaw) {
     try {
       hydrateDataPayload(JSON.parse(cachedRaw));
-      // Background refresh without blocking UI
-      fetchLiveFromGas(false).catch(() => {});
+      // Background refresh without blocking UI, then check Monday auto-sync
+      fetchLiveFromGas(false)
+        .then(() => maybeAutoWeeklySync())
+        .catch(() => {});
       return;
     } catch {
       // ignore corrupted cache
@@ -436,6 +519,7 @@ async function enterStudio() {
 
   try {
     await fetchLiveFromGas(false);
+    maybeAutoWeeklySync();
   } catch (err) {
     showToast(`同步失敗：${err.message}`);
     $('studioApp').hidden = true;
@@ -1270,6 +1354,7 @@ function wireEvents() {
   $('themeToggleBtn').addEventListener('click', () => {
     applyTheme(document.body.dataset.theme === 'obsidian' ? 'ricepaper' : 'obsidian');
   });
+  $('cloudSyncBtn')?.addEventListener('click', () => runCloudSync({ silent: false }));
   $('refreshBtn').addEventListener('click', async () => {
     try {
       await fetchLiveFromGas(true);
@@ -1282,6 +1367,9 @@ function wireEvents() {
     $('settingsToken').value = state.cfg.token || '';
     $('settingsGeminiKey').value = state.cfg.geminiKey || '';
     $('settingsGeminiModel').value = state.cfg.geminiModel || 'gemini-2.5-flash';
+    if ($('settingsAutoWeeklySync')) {
+      $('settingsAutoWeeklySync').checked = state.cfg.autoWeeklySync !== false;
+    }
     $('settingsModal').showModal();
   });
   $('openApiKeySettingsBtn').addEventListener('click', () => $('settingsBtn').click());
@@ -1293,6 +1381,9 @@ function wireEvents() {
     state.cfg.token = $('settingsToken').value.trim();
     state.cfg.geminiKey = $('settingsGeminiKey').value.trim();
     state.cfg.geminiModel = $('settingsGeminiModel').value.trim() || 'gemini-2.5-flash';
+    if ($('settingsAutoWeeklySync')) {
+      state.cfg.autoWeeklySync = $('settingsAutoWeeklySync').checked;
+    }
     saveConfig();
     $('settingsModal').close();
     renderCopilot();

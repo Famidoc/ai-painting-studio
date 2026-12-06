@@ -47,8 +47,12 @@
 
 ---
 
-## 🔄 日常使用與每週同步
+## 🔄 日常使用與全自動更新（免開終端機）
 
 1. **平時作畫**：照原本習慣在 Chrome Gemini App 創作並存入 Google Drive `[AI painting]`。
-2. **每週同步**：在 Antigravity 對話中直接說 **「同步新的 AI painting」**（或手動執行 `python -u "D:\antigravity\ai-painting-studio\scripts\weekly_sync.py"`），完成後在畫坊右上角點 **`🔄`** 即可載入最新作品。
-3. **若更新過網頁程式**：執行 `python "D:\antigravity\ai-painting-studio\scripts\build_extension.py"` 同步更新 Side Panel，再到 `chrome://extensions` 點重新整理即可。
+2. **站內一鍵雲端同步**：只要在畫坊或側邊欄右上角點擊 **`☁️ 同步新圖`**，即直接由雲端 Apps Script 自動掃描新增或修改的 `.gdoc`、提取雙圖、重新比對雲巔美術館並更新活字典，完成後立即刷新畫面。
+3. **每週一自動更新（雙重機制）**：
+   - **App 自動檢查（預設開啟）**：每週一過後第一次打開畫坊或側邊欄時，會在背景自動檢查並同步本週新作品（可在 `⚙️ 設定` 開關）。
+   - **純雲端定時排程（選配）**：打開 Apps Script 專案左側「⏰ 觸發條件」→「新增觸發條件」→ 函式選 **`weeklyMondayAutoSync`** → 時間驅動 → 週計時器 → 每週一早上 8:00–9:00，即可連瀏覽器都免開、週週自動同步！
+4. **若在 Antigravity 同步**：依然可直接說 **「同步新的 AI painting」**（呼叫 `scripts/weekly_sync.py`）。
+5. **若更新過網頁程式**：執行 `python "D:\antigravity\ai-painting-studio\scripts\build_extension.py"` 同步更新 Side Panel 與 `docs/`，再到 `chrome://extensions` 點重新整理即可。

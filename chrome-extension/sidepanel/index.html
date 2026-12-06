@@ -38,6 +38,7 @@
         <button type="submit" id="unlockSubmitBtn" class="btn btn-primary btn-full">解鎖進入畫坊</button>
       </form>
     </section>
+    <footer class="studio-footer">@2026 by Famidoc Chang &amp; Antigravity</footer>
   </main>
 
   <!-- 主工作台 -->
@@ -65,7 +66,8 @@
           </button>
           <button type="button" id="openFullPageBtn" class="btn btn-icon" title="在新分頁開啟全頁大視窗" aria-label="在新分頁開啟全頁大視窗" hidden>⛶</button>
           <button type="button" id="themeToggleBtn" class="btn btn-icon" title="切換曜石暗色 / 宣紙晨光" aria-label="切換色彩主題">☀️</button>
-          <button type="button" id="refreshBtn" class="btn btn-icon" title="向雲端重新同步最新資料" aria-label="重新同步資料">🔄</button>
+          <button type="button" id="cloudSyncBtn" class="btn btn-chip" title="從 Google Drive [AI painting] 掃描新作品並更新資料庫">☁️ <span class="hide-narrow">同步新圖</span></button>
+          <button type="button" id="refreshBtn" class="btn btn-icon" title="重新讀取試算表快取資料" aria-label="重新讀取資料">🔄</button>
           <button type="button" id="settingsBtn" class="btn btn-icon" title="連線與 API Key 設定" aria-label="開啟設定">⚙️</button>
         </div>
       </div>
@@ -273,6 +275,7 @@
         </section>
       </section>
     </main>
+    <footer class="studio-footer">@2026 by Famidoc Chang &amp; Antigravity</footer>
   </div>
 
   <!-- 作品深度鑑賞燈箱 -->
@@ -321,8 +324,13 @@
           <span>Gemini 模型名稱</span>
           <input id="settingsGeminiModel" type="text" value="gemini-2.5-flash" />
         </label>
+        <label class="checkbox-field">
+          <input id="settingsAutoWeeklySync" type="checkbox" checked />
+          <span>每週一自動檢查並同步新作品（開啟畫坊時自動執行）</span>
+        </label>
         <div class="info-box">
           <div><strong>目前隱私模式：</strong><span id="settingsAccessMode">private</span></div>
+          <div><strong>最近一次雲端同步：</strong><span id="settingsLastSyncAt">尚未記錄</span></div>
           <div><strong>縮圖本地快取：</strong>採 IndexedDB 私人快取，只存於本機瀏覽器。</div>
         </div>
         <div class="settings-actions">

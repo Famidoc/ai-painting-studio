@@ -901,6 +901,633 @@ function saveGlossary_(items) {
   return { ok: true, saved: rows.length };
 }
 
+// ==========================================================================
+// 雲端純 GAS 自動分析引擎（免開本機電腦，支援一鍵同步與每週一排程）
+// ==========================================================================
+
+var LIVE_ISLAND_GAS_URL = 'https://script.google.com/macros/s/AKfycbxAt2_Sp1QsY-ajrnSA0_uyWXaYG2gdN2fJO55ktGbexB60Suj_RA9Q4V1Qj0Iih279FA/exec?action=getPortfolio';
+var REMOTE_ISLAND_DATA_URL = 'https://famidoc.github.io/my-ai-works/data.json';
+
+var BLOCK_RULES_ = [
+  ['style', '透明水彩', 'Transparent Watercolor', /透明水彩|Watercolor|水彩畫|淡彩/i],
+  ['style', '濕式水彩', 'Wet-on-wet Watercolor', /濕式水彩|濕畫法|Wet-on-wet/i],
+  ['style', '鋼筆淡彩', 'Ink & Wash / Pen Watercolor', /鋼筆淡彩|鋼筆速寫|鋼筆線條|鋼筆素描/i],
+  ['style', '水墨寫意', 'Chinese Ink Wash', /水墨畫|水墨山水|現代水墨|寫意墨線|潑墨/i],
+  ['style', '厚塗油畫', 'Impasto Oil Painting', /厚塗油畫|刮刀油畫|Impasto|油畫質感|油畫筆觸/i],
+  ['style', '抽象表現', 'Abstract Expressionism', /抽象表現主義|現代抽象|數位抽象/i],
+  ['style', '微縮立體模型', 'Miniature Diorama', /微縮立體|微縮攝影|微縮模型|微縮地景|Miniature|Diorama/i],
+  ['style', '超現實奇幻', 'Surreal Fantasy', /超現實|Surreal|奇幻概念|奇幻風景|破框而出|撕裂捲曲/i],
+  ['style', '3D 童話黏土', '3D Fairytale / Claymation', /3D\s*童話|黏土定格|3D\s*角色雕塑|繪本美學|童書水彩/i],
+  ['style', '極簡主義', 'Minimalism', /極簡主義|極簡風格|極簡水彩|Minimalism/i],
+  ['style', '電影寫實攝影', 'Cinematic Photography', /寫實攝影|電影級寫實|街頭攝影|紀實攝影|棚拍/i],
+  ['style', '紙藝立體書', 'Papercraft / Pop-up', /紙雕|剪紙|立體書|摺紙|Papercraft/i],
+  ['lighting', '冷暖色溫對比', 'Warm vs. Cool Contrast', /冷暖(?:雙)?色溫|冷暖對比|冷調.*暖|暖.*冷調/i],
+  ['lighting', '明暗對照法', 'Chiaroscuro', /明暗對照|Chiaroscuro|高對比明暗|戲劇性.*側/i],
+  ['lighting', '黃金逆光晨曦', 'Golden Backlight / Dawn', /逆光|背光|晨曦|夕陽|落日|黃金時刻|金黃光芒/i],
+  ['lighting', '柔和漫射光', 'Soft Diffused Light', /漫射光|散射光|光線柔和|柔和.*光|自然光/i],
+  ['lighting', '發光光斑散景', 'Bokeh & Glowing Particles', /光斑|散景|微光|光點|發光|螢光|Bokeh/i],
+  ['lighting', '水面倒影波光', 'Water Reflection', /倒影|鏡面.*水|波光粼粼|鏡面水灘/i],
+  ['lighting', '體積光丁達爾', 'Volumetric / Tyndall Light', /體積光|丁達爾|光束|透出暖黃燈光/i],
+  ['composition', '極簡大量留白', 'Negative Space', /大量留白|極簡留白|邊緣留白|負空間|Negative\s*Space/i],
+  ['composition', '框架式構圖', 'Framing Composition', /框架式構圖|門戶|畫框內/i],
+  ['composition', '低角度仰視', 'Low-Angle Shot', /仰視|仰拍|低視角|仰角/i],
+  ['composition', '微距淺景深', 'Macro & Shallow DOF', /淺景深|微距|特寫|極特寫|Close-up/i],
+  ['composition', '視覺錯位破框', 'Forced Perspective / 4th Wall', /視覺錯位|裸眼\s*3D|打破第四面牆|破框/i],
+  ['composition', '廣角全景', 'Wide-Angle View', /廣角|全景|俯視/i],
+  ['palette', '靛藍與金黃撞色', 'Indigo & Gold', /靛藍|靛青.*金|深青藍.*琥珀金|深鈷藍/i],
+  ['palette', '低飽和粉彩色調', 'Pastel / Low Saturation', /低飽和|粉彩色調|暖灰|淡赭石|莫蘭迪/i],
+  ['palette', '黑白局部抽色', 'Selective Color', /局部抽色|黑白.*點綴|灰冷色調.*紅/i],
+  ['palette', '高飽和鮮豔色彩', 'Vibrant High Saturation', /高飽和|鮮艷|鮮豔|多彩/i],
+  ['texture', '濕畫法暈染', 'Wet-on-wet Bleeding', /濕畫法|自然暈染|邊緣.*暈染|墨色暈染/i],
+  ['texture', '潑墨飛白灑點', 'Ink Splatter / Dry Brush', /潑墨|飛白|飛濺|灑點|顏料滴痕/i],
+  ['texture', '粗糙水彩/宣紙肌理', 'Cold-Press / Xuan Paper', /水彩紙|宣紙紋理|粗紋|冷壓/i],
+  ['texture', '刮刀厚塗肌理', 'Palette Knife Impasto', /刮刀|立體肌理|垂直拉絲|滴落效果/i],
+  ['texture', 'Octane / UE5 3D 渲染', 'Octane Render / UE5', /Octane|辛烷值渲染|Unreal\s*Engine|虛幻引擎/i],
+  ['texture', '流體力學飛濺', 'Fluid Dynamics', /流體|液態顏料|飛濺微粒/i]
+];
+
+var GLOSSARY_STOPWORDS_ = {
+  '背景': true, '細節': true, '特徵': true, '主體': true, '風格': true,
+  '光影': true, '色彩': true, '構圖': true, '解析': true, '關鍵詞': true,
+  '特殊參數建議': true, '長寬比': true, '權重': true, '解析度': true,
+  '對比': true, '質感': true, '氛圍': true, '建議': true,
+  '環境與載體': true, '風格與技法': true, '光影與色彩': true,
+  '關於主體': true, '關於風格': true, '關於光影': true
+};
+
+var GLOSSARY_CAT_RULES_ = [
+  ['進階渲染', /Octane|Unreal|UE5|8k|渲染|Render|CGI|3D/i],
+  ['光影氛圍', /光|影|逆光|明暗|Chiaroscuro|Rembrandt|散景|Bokeh|色溫|暖光|冷調/i],
+  ['構圖鏡頭', /構圖|留白|視角|仰|俯|特寫|廣角|景深|錯位|Perspective|第四面牆|框架|比例|ar/i],
+  ['色彩情緒', /色調|飽和|撞色|粉彩|抽色|靛|金黃|對比/i],
+  ['質感技法', /紙|暈染|濕畫|潑墨|飛白|刮刀|厚塗|拉絲|滴落|筆觸|排線|肌理|流體|撕裂/i]
+];
+
+function normTitle_(s) {
+  return String(s || '')
+    .trim()
+    .replace(/[【】\[\]\(\)（）\s\-—_·,，\.。!！\?？:：'"「」『』]+/g, '')
+    .toLowerCase();
+}
+
+function charBigrams_(s) {
+  var clean = String(s || '').replace(/\s+/g, '');
+  var set = {};
+  if (clean.length < 2) {
+    if (clean) set[clean] = true;
+    return set;
+  }
+  for (var i = 0; i < clean.length - 1; i++) {
+    set[clean.slice(i, i + 2)] = true;
+  }
+  return set;
+}
+
+function jaccardMap_(a, b) {
+  var keysA = Object.keys(a);
+  var keysB = Object.keys(b);
+  if (keysA.length === 0 || keysB.length === 0) return 0;
+  var inter = 0;
+  for (var i = 0; i < keysA.length; i++) {
+    if (b[keysA[i]]) inter++;
+  }
+  return inter / (keysA.length + keysB.length - inter);
+}
+
+function fetchIslandImages_() {
+  var data = null;
+  try {
+    var resp = UrlFetchApp.fetch(LIVE_ISLAND_GAS_URL, { muteHttpExceptions: true });
+    if (resp.getResponseCode() === 200) {
+      var parsed = JSON.parse(resp.getContentText());
+      if (parsed && parsed.status === 'success' && Array.isArray(parsed.data)) {
+        data = parsed.data;
+      }
+    }
+  } catch (e) {
+    // Fallback to static JSON
+  }
+
+  if (!data) {
+    try {
+      var resp2 = UrlFetchApp.fetch(REMOTE_ISLAND_DATA_URL, { muteHttpExceptions: true });
+      if (resp2.getResponseCode() === 200) {
+        var parsed2 = JSON.parse(resp2.getContentText());
+        if (Array.isArray(parsed2)) data = parsed2;
+      }
+    } catch (e2) {
+      return null;
+    }
+  }
+
+  if (!data) return null;
+  return data.filter(function (x) { return x && x.type === 'image'; });
+}
+
+function matchIslandImages_(works, islandImgs) {
+  var byTitle = {};
+  for (var i = 0; i < islandImgs.length; i++) {
+    var img = islandImgs[i];
+    var nt = normTitle_(img.title);
+    if (!byTitle[nt]) byTitle[nt] = [];
+    byTitle[nt].push(img);
+  }
+
+  var usedIds = {};
+  var matches = {};
+
+  for (var j = 0; j < works.length; j++) {
+    var w = works[j];
+    var cands = byTitle[normTitle_(w.title)] || [];
+    for (var k = 0; k < cands.length; k++) {
+      if (!usedIds[cands[k].id]) {
+        usedIds[cands[k].id] = true;
+        matches[w.docId] = cands[k];
+        break;
+      }
+    }
+  }
+
+  var remainingImgs = islandImgs.filter(function (img) { return !usedIds[img.id]; });
+  var imgGrams = {};
+  for (var r = 0; r < remainingImgs.length; r++) {
+    imgGrams[remainingImgs[r].id] = charBigrams_(String(remainingImgs[r].desc || '').slice(0, 240));
+  }
+
+  for (var m = 0; m < works.length; m++) {
+    var wk = works[m];
+    if (matches[wk.docId]) continue;
+    var pt = String(wk.modifiedPrompt || wk.originalPrompt || '').slice(0, 240);
+    if (pt.length < 20) continue;
+    var wg = charBigrams_(pt);
+    var bestImg = null;
+    var bestScore = 0;
+    for (var n = 0; n < remainingImgs.length; n++) {
+      var cand = remainingImgs[n];
+      if (usedIds[cand.id]) continue;
+      var score = jaccardMap_(wg, imgGrams[cand.id]);
+      if (score > bestScore) {
+        bestScore = score;
+        bestImg = cand;
+      }
+    }
+    if (bestImg && bestScore >= 0.38) {
+      usedIds[bestImg.id] = true;
+      matches[wk.docId] = bestImg;
+    }
+  }
+
+  return matches;
+}
+
+function detectWinnerModel_(work, islandItem) {
+  if (islandItem) {
+    var tags = String(islandItem.tag || '').toLowerCase();
+    var hasG = /nanobanana|gemini/.test(tags);
+    var hasC = /chatgpt/.test(tags);
+    if (hasG && hasC) return 'both';
+    if (hasG) return 'gemini';
+    if (hasC) return 'chatgpt';
+  }
+  var isGal = Boolean(work.isGallery === true || String(work.isGallery).toUpperCase() === 'TRUE');
+  if (!isGal) return 'none';
+  var hasGImg = Boolean(work.geminiImgId);
+  var hasCImg = Boolean(work.chatgptImgId);
+  if (hasGImg && !hasCImg) return 'gemini';
+  if (hasCImg && !hasGImg) return 'chatgpt';
+  return 'unknown';
+}
+
+function splitClauses_(text) {
+  return String(text || '')
+    .split(/[，。；\n]+/)
+    .map(function (p) { return p.trim(); })
+    .filter(function (p) { return Boolean(p); });
+}
+
+function extractBlocks_(work) {
+  var mod = String(work.modifiedPrompt || '');
+  var orig = String(work.originalPrompt || '');
+  var why = String(work.whyAnalysis || '');
+  var combined = mod ? (mod + '\n' + why) : (orig + '\n' + why);
+  var clauses = splitClauses_(mod || orig);
+
+  var blocks = [];
+  var seen = {};
+  for (var i = 0; i < BLOCK_RULES_.length; i++) {
+    var rule = BLOCK_RULES_[i];
+    if (rule[3].test(combined) && !seen[rule[1]]) {
+      seen[rule[1]] = true;
+      var snippet = rule[1];
+      for (var c = 0; c < clauses.length; c++) {
+        if (rule[3].test(clauses[c])) {
+          snippet = clauses[c].slice(0, 60);
+          break;
+        }
+      }
+      blocks.push({
+        category: rule[0],
+        label: rule[1],
+        enTerm: rule[2],
+        snippet: snippet
+      });
+    }
+  }
+
+  var arSource = mod + '\n' + orig + '\n' + why;
+  var arMatch = arSource.match(/(?:--ar\s*|長[寛寬]比(?:為|設定為)?\s*|構圖\s*)(\d+\s*:\s*\d+)/);
+  if (!arMatch) {
+    arMatch = arSource.match(/\b(1:1|2:3|3:2|3:4|4:3|4:5|5:4|9:16|16:9)\b/);
+  }
+  if (arMatch) {
+    var ar = arMatch[1].replace(/\s+/g, '');
+    blocks.push({ category: 'aspectRatio', label: '畫幅 ' + ar, enTerm: '--ar ' + ar, snippet: '--ar ' + ar });
+  } else if (/正方形/.test(mod + '\n' + why)) {
+    blocks.push({ category: 'aspectRatio', label: '畫幅 1:1', enTerm: '--ar 1:1', snippet: '1:1 正方形構圖' });
+  }
+
+  return blocks;
+}
+
+function computeDiffNote_(work, blocks) {
+  var mod = String(work.modifiedPrompt || '').trim();
+  var orig = String(work.originalPrompt || '').trim();
+  var why = String(work.whyAnalysis || '').trim();
+  var hasDual = Boolean(work.hasDualPrompts === true || String(work.hasDualPrompts).toUpperCase() === 'TRUE');
+
+  if (!hasDual || !orig) {
+    var labels = blocks.slice(0, 4).map(function (b) { return b.label; });
+    if (why) {
+      var first = why.split('\n')[0].replace(/^[•\-\*·\s]+/, '').trim();
+      if (first.length > 95) first = first.slice(0, 92) + '...';
+      return '單版定稿｜核心技法：' + (labels.length ? labels.join('、') : '直接生成') + '（' + first + '）';
+    }
+    return '單版定稿｜核心技法：' + (labels.length ? labels.join('、') : '單段 Prompt 直接完成');
+  }
+
+  var origClauses = splitClauses_(orig);
+  var modClauses = splitClauses_(mod);
+  var origGrams = origClauses.map(function (c) { return { text: c, grams: charBigrams_(c) }; });
+  var modGrams = modClauses.map(function (c) { return { text: c, grams: charBigrams_(c) }; });
+
+  var kept = [];
+  var added = [];
+  for (var m = 0; m < modGrams.length; m++) {
+    var bestM = 0;
+    for (var o = 0; o < origGrams.length; o++) {
+      var sim = jaccardMap_(modGrams[m].grams, origGrams[o].grams);
+      if (sim > bestM) bestM = sim;
+    }
+    if (bestM >= 0.48) kept.push(modGrams[m].text);
+    else added.push(modGrams[m].text);
+  }
+
+  var removed = [];
+  for (var o2 = 0; o2 < origGrams.length; o2++) {
+    var bestO = 0;
+    for (var m2 = 0; m2 < modGrams.length; m2++) {
+      var sim2 = jaccardMap_(origGrams[o2].grams, modGrams[m2].grams);
+      if (sim2 > bestO) bestO = sim2;
+    }
+    if (bestO < 0.48) removed.push(origGrams[o2].text);
+  }
+
+  function shortJoin(items, limit, maxLen) {
+    var out = [];
+    for (var i = 0; i < Math.min(items.length, limit); i++) {
+      var cl = items[i].replace(/^["'「“]+|["'」”]+$/g, '');
+      if (cl.length > maxLen) cl = cl.slice(0, maxLen) + '…';
+      out.push('「' + cl + '」');
+    }
+    return out.join('、');
+  }
+
+  var parts = [];
+  if (kept.length) parts.push('保留' + shortJoin(kept, 1, 22) + '基調');
+  if (removed.length && added.length) parts.push('將原版' + shortJoin(removed, 2, 22) + '改寫為' + shortJoin(added, 2, 24));
+  else if (added.length) parts.push('新增' + shortJoin(added, 2, 26));
+  else if (removed.length) parts.push('精簡移除' + shortJoin(removed, 2, 22));
+  else parts.push('微調措辭與畫面細節描述');
+
+  return parts.join('；');
+}
+
+function classifyGlossaryTerm_(zh, en, expl) {
+  var text = zh + ' ' + en + ' ' + expl;
+  for (var i = 0; i < GLOSSARY_CAT_RULES_.length; i++) {
+    if (GLOSSARY_CAT_RULES_[i][1].test(text)) {
+      return GLOSSARY_CAT_RULES_[i][0];
+    }
+  }
+  return '畫風媒材';
+}
+
+function buildGlossary_(works) {
+  var rawEntries = [];
+  var zhToEnKey = {};
+
+  for (var i = 0; i < works.length; i++) {
+    var w = works[i];
+    var docId = w.docId;
+    var items = [];
+    try {
+      items = JSON.parse(w.glossaryJson || '[]');
+    } catch (e) {
+      items = [];
+    }
+    for (var j = 0; j < items.length; j++) {
+      var it = items[j];
+      var zh = String(it.termZh || '').replace(/\s+/g, ' ').trim();
+      var en = String(it.termEn || '').replace(/\s+/g, ' ').trim();
+      var expl = String(it.explanation || '').replace(/\s+/g, ' ').trim();
+      var zhClean = zh.replace(/[\(（].*?[\)）]/g, '').replace(/\s+/g, '').trim();
+      if (!zh && !en) continue;
+      if (/^[\d\s:\-\.]+$/.test(zhClean || en)) continue;
+      if (GLOSSARY_STOPWORDS_[zhClean]) continue;
+      if (expl.length < 6) continue;
+
+      if (en) {
+        var ek = en.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+        if (ek && zhClean && zhClean.length >= 2 && !zhToEnKey[zhClean.toLowerCase()]) {
+          zhToEnKey[zhClean.toLowerCase()] = ek;
+        }
+      }
+      rawEntries.push({ docId: docId, zh: zh, en: en, expl: expl, zhClean: zhClean });
+    }
+  }
+
+  var merged = {};
+  for (var r = 0; r < rawEntries.length; r++) {
+    var ent = rawEntries[r];
+    var key = '';
+    if (ent.en) {
+      key = ent.en.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    } else if (zhToEnKey[ent.zhClean.toLowerCase()]) {
+      key = zhToEnKey[ent.zhClean.toLowerCase()];
+    } else {
+      key = ent.zhClean.toLowerCase().replace(/[^\w\u4e00-\u9fff]+/g, '');
+    }
+    if (!key || /^\d+$/.test(key)) continue;
+
+    if (!merged[key]) {
+      merged[key] = {
+        termKey: key,
+        termZh: ent.zh || ent.en,
+        termEn: ent.en,
+        category: classifyGlossaryTerm_(ent.zh, ent.en, ent.expl),
+        explanation: ent.expl,
+        docIds: [],
+        docIdSet: {}
+      };
+    } else {
+      if (ent.expl.length > merged[key].explanation.length) {
+        merged[key].explanation = ent.expl;
+      }
+      if (!merged[key].termEn && ent.en) {
+        merged[key].termEn = ent.en;
+      }
+    }
+
+    if (!merged[key].docIdSet[ent.docId]) {
+      merged[key].docIdSet[ent.docId] = true;
+      merged[key].docIds.push(ent.docId);
+    }
+  }
+
+  var keys = Object.keys(merged);
+  for (var k = 0; k < keys.length; k++) {
+    var entry = merged[keys[k]];
+    var zhCore = entry.termZh.replace(/[\(（].*?[\)）]/g, '').trim();
+    if (GLOSSARY_STOPWORDS_[zhCore.replace(/\s+/g, '')]) continue;
+    var enTerm = entry.termEn;
+    var enRegex = (enTerm && enTerm.length >= 4)
+      ? new RegExp('\\b' + enTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'i')
+      : null;
+
+    for (var wIdx = 0; wIdx < works.length; wIdx++) {
+      var wk = works[wIdx];
+      if (entry.docIdSet[wk.docId]) continue;
+      var hay = String(wk.modifiedPrompt || '') + '\n' + String(wk.whyAnalysis || '');
+      var hit = false;
+      if (zhCore && zhCore.length >= 3 && hay.indexOf(zhCore) !== -1) hit = true;
+      else if (enRegex && enRegex.test(hay)) hit = true;
+      if (hit) {
+        entry.docIdSet[wk.docId] = true;
+        entry.docIds.push(wk.docId);
+      }
+    }
+  }
+
+  var rows = keys.map(function (ky) {
+    var eObj = merged[ky];
+    return {
+      termKey: eObj.termKey,
+      termZh: eObj.termZh,
+      termEn: eObj.termEn,
+      category: eObj.category,
+      explanation: eObj.explanation,
+      count: eObj.docIds.length,
+      exampleDocIdsJson: JSON.stringify(eObj.docIds)
+    };
+  });
+
+  rows.sort(function (a, b) {
+    if (b.count !== a.count) return b.count - a.count;
+    return String(a.termZh).localeCompare(String(b.termZh));
+  });
+  return rows;
+}
+
+function runCloudIncrementalSync_(maxNewPerCall) {
+  var limit = parseInt(maxNewPerCall, 10) || 10;
+  if (limit < 1) limit = 1;
+  if (limit > 25) limit = 25;
+
+  var sheets = ensureSheets_();
+  var worksSheet = sheets.worksSheet;
+  var imageFolder = getOrCreateImageFolder_();
+  var listRes = listAllDocsSorted_();
+  var docs = listRes.docs;
+
+  upsertConfigKey_(sheets.configSheet, 'ACCESS_MODE', getAccessMode_());
+  upsertConfigKey_(sheets.configSheet, 'SOURCE_FOLDER_ID', listRes.folderInfo.folderId);
+  upsertConfigKey_(sheets.configSheet, 'IMAGE_FOLDER_ID', imageFolder.getId());
+
+  var existingMap = {};
+  var lastRow = worksSheet.getLastRow();
+  if (lastRow > 1) {
+    var rawRows = worksSheet.getRange(2, 1, lastRow - 1, WORKS_HEADERS.length).getValues();
+    for (var r = 0; r < rawRows.length; r++) {
+      var id = String(rawRows[r][0] || '');
+      if (id) {
+        existingMap[id] = { rowNumber: r + 2, rowValues: rawRows[r] };
+      }
+    }
+  }
+
+  var pendingDocs = [];
+  for (var i = 0; i < docs.length; i++) {
+    var meta = docs[i];
+    var ex = existingMap[meta.docId];
+    if (!ex || String(ex.rowValues[6]) !== String(meta.updatedAt)) {
+      pendingDocs.push(meta);
+    }
+  }
+
+  var toProcess = pendingDocs.slice(0, limit);
+  var processed = 0;
+  var failed = [];
+  var newTitles = [];
+  var touchedIds = {};
+  var nowIso = new Date().toISOString();
+
+  for (var p = 0; p < toProcess.length; p++) {
+    var dMeta = toProcess[p];
+    var prevObj = existingMap[dMeta.docId];
+    try {
+      var parsed = parsePaintingDoc_(dMeta.docId, dMeta, imageFolder, true);
+      var prev = prevObj ? prevObj.rowValues : null;
+      var rowOut = [
+        parsed.docId,
+        parsed.num,
+        parsed.fileName,
+        parsed.title,
+        parsed.isGallery,
+        parsed.createdAt,
+        parsed.updatedAt,
+        parsed.docUrl,
+        parsed.hasDualPrompts,
+        parsed.modifiedPrompt,
+        parsed.originalPrompt,
+        parsed.docTags,
+        parsed.geminiImgId,
+        parsed.chatgptImgId,
+        parsed.imageCount,
+        prev ? prev[15] : '',
+        prev ? prev[16] : '',
+        prev ? prev[17] : '',
+        prev ? prev[18] : '',
+        prev ? prev[19] : '',
+        parsed.whyAnalysis,
+        parsed.glossaryJson,
+        prev ? prev[22] : '',
+        prev ? prev[23] : '',
+        prev ? prev[24] : '',
+        prev ? prev[25] : '',
+        nowIso
+      ];
+      if (prevObj) {
+        worksSheet.getRange(prevObj.rowNumber, 1, 1, WORKS_HEADERS.length).setValues([rowOut]);
+      } else {
+        worksSheet.appendRow(rowOut);
+      }
+      touchedIds[dMeta.docId] = true;
+      newTitles.push(parsed.title);
+      processed++;
+    } catch (err) {
+      failed.push({
+        docId: dMeta.docId,
+        fileName: dMeta.fileName,
+        error: err && err.message ? err.message : String(err)
+      });
+    }
+  }
+
+  var remaining = Math.max(0, pendingDocs.length - toProcess.length);
+  var glossaryCount = 0;
+  var islandMatched = 0;
+
+  if (remaining === 0) {
+    var allObjs = readSheetAsObjects_(worksSheet, WORKS_HEADERS);
+    var islandImgs = fetchIslandImages_();
+    var matches = islandImgs ? matchIslandImages_(allObjs, islandImgs) : null;
+
+    var finalLastRow = worksSheet.getLastRow();
+    if (finalLastRow > 1) {
+      var allGrid = worksSheet.getRange(2, 1, finalLastRow - 1, WORKS_HEADERS.length).getValues();
+      for (var rowIdx = 0; rowIdx < allGrid.length; rowIdx++) {
+        var rowArr = allGrid[rowIdx];
+        var wDocId = String(rowArr[0] || '');
+        if (!wDocId) continue;
+
+        var wObj = {};
+        for (var col = 0; col < WORKS_HEADERS.length; col++) {
+          wObj[WORKS_HEADERS[col]] = rowArr[col];
+        }
+
+        if (matches) {
+          var mItem = matches[wDocId] || null;
+          if (mItem) islandMatched++;
+          wObj.winnerModel = detectWinnerModel_(wObj, mItem);
+          wObj.islandId = mItem ? mItem.id : '';
+          wObj.islandTags = mItem ? (mItem.tag || '') : '';
+          wObj.islandViews = mItem && mItem.viewCount !== undefined ? mItem.viewCount : '';
+          wObj.islandLikes = mItem && mItem.likes !== undefined ? mItem.likes : '';
+          rowArr[15] = wObj.winnerModel;
+          rowArr[16] = wObj.islandId;
+          rowArr[17] = wObj.islandTags;
+          rowArr[18] = wObj.islandViews;
+          rowArr[19] = wObj.islandLikes;
+        }
+
+        if (touchedIds[wDocId] || !rowArr[22] || !rowArr[23]) {
+          var blocks = extractBlocks_(wObj);
+          var diffNote = computeDiffNote_(wObj, blocks);
+          var keywords = blocks.slice(0, 6).map(function (b) { return b.label; });
+          rowArr[22] = JSON.stringify(blocks);
+          rowArr[23] = diffNote;
+          rowArr[24] = JSON.stringify(keywords);
+          rowArr[25] = nowIso;
+          wObj.aiBlocksJson = rowArr[22];
+          wObj.aiDiffNote = rowArr[23];
+          wObj.aiKeywordsJson = rowArr[24];
+          wObj.aiAnalyzedAt = rowArr[25];
+        }
+      }
+      worksSheet.getRange(2, 1, allGrid.length, WORKS_HEADERS.length).setValues(allGrid);
+    }
+
+    var glossaryRows = buildGlossary_(allObjs);
+    saveGlossary_(glossaryRows);
+    glossaryCount = glossaryRows.length;
+
+    upsertConfigKey_(sheets.configSheet, 'LAST_SYNC_AT', nowIso);
+    upsertConfigKey_(sheets.configSheet, 'LAST_ENRICHED_AT', nowIso);
+    upsertConfigKey_(sheets.configSheet, 'TOTAL_WORKS', docs.length);
+    upsertConfigKey_(sheets.configSheet, 'GLOSSARY_COUNT', glossaryCount);
+  }
+
+  return {
+    ok: true,
+    processed: processed,
+    skipped: docs.length - pendingDocs.length,
+    failedCount: failed.length,
+    failed: failed,
+    remaining: remaining,
+    totalWorks: docs.length,
+    glossaryCount: glossaryCount,
+    islandMatched: islandMatched,
+    syncedAt: nowIso,
+    newTitles: newTitles
+  };
+}
+
+/**
+ * 供 Apps Script「觸發條件」設定每週一自動排程執行的無參數函式
+ */
+function weeklyMondayAutoSync() {
+  var totalProcessed = 0;
+  var lastRes = null;
+  for (var round = 0; round < 5; round++) {
+    lastRes = runCloudIncrementalSync_(10);
+    totalProcessed += (lastRes.processed || 0);
+    if (lastRes.remaining === 0) break;
+  }
+  Logger.log('Weekly auto-sync complete: processed=%s, total=%s, remaining=%s',
+    totalProcessed, lastRes ? lastRes.totalWorks : 0, lastRes ? lastRes.remaining : 0);
+  return lastRes;
+}
+
 function authorizeAndTest() {
   var sheets = ensureSheets_();
   var listRes = listAllDocsSorted_();
@@ -958,6 +1585,11 @@ function doGet(e) {
       var limit = parseInt((e.parameter && e.parameter.limit) || '10', 10) || 10;
       var force = String((e.parameter && e.parameter.force) || '0') === '1';
       return jsonResponse_(syncBatch_(start, limit, force));
+    }
+
+    if (action === 'syncNew') {
+      var syncLimit = parseInt((e.parameter && e.parameter.limit) || '10', 10) || 10;
+      return jsonResponse_(runCloudIncrementalSync_(syncLimit));
     }
 
     if (action === 'getAllWorks') {

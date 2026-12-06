@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>雲巔畫坊 — AI Painting Studio</title>
+  <meta name="theme-color" content="#0b1420" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;600;700&family=Noto+Serif+TC:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body data-theme="obsidian">
+  <!-- 私人解鎖畫面 -->
+  <main id="unlockView" class="unlock-view" hidden>
+    <section class="unlock-card" aria-labelledby="unlockTitle">
+      <div class="unlock-badge">
+        <img src="./icon.svg" alt="" width="44" height="44" />
+        <div>
+          <h1 id="unlockTitle">雲巔畫坊</h1>
+          <p class="unlock-sub">AI Painting Studio · 私人美學基因庫</p>
+        </div>
+      </div>
+      <p class="unlock-desc">
+        本畫坊採私人鎖定模式保護未公開原稿與雙模型對照圖。請輸入您的 Apps Script 端點與通關密鑰解鎖工作台（僅儲存於本機瀏覽器）。
+      </p>
+      <form id="unlockForm" class="unlock-form">
+        <label class="field">
+          <span>GAS Web App 網址</span>
+          <input id="unlockGasUrl" type="url" required placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off" />
+        </label>
+        <label class="field">
+          <span>私人通關密鑰 (Access Token)</span>
+          <input id="unlockToken" type="password" required placeholder="輸入您的專屬通關密鑰" autocomplete="off" />
+        </label>
+        <div id="unlockError" class="form-error" role="alert" hidden></div>
+        <button type="submit" id="unlockSubmitBtn" class="btn btn-primary btn-full">解鎖進入畫坊</button>
+      </form>
+    </section>
+  </main>
+
+  <!-- 主工作台 -->
+  <div id="studioApp" class="studio-shell" hidden>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <img src="./icon.svg" alt="" class="brand-icon" width="32" height="32" />
+          <div class="brand-text">
+            <span class="brand-title">雲巔畫坊</span>
+            <span id="worksCountBadge" class="brand-badge">載入中...</span>
+          </div>
+        </div>
+
+        <nav class="nav-tabs" aria-label="主工作區分頁">
+          <button type="button" class="nav-tab is-active" data-tab="gallery">🎨 <span>畫廊與積木</span></button>
+          <button type="button" class="nav-tab" data-tab="copilot">⚡ <span>創作副駕</span></button>
+          <button type="button" class="nav-tab" data-tab="learning">📚 <span>學習室與活字典</span></button>
+        </nav>
+
+        <div class="topbar-actions">
+          <button type="button" id="basketToggleBtn" class="btn btn-chip" title="查看混搭籃">
+            🧺 <span class="hide-narrow">混搭籃</span>
+            <span id="basketCountBadge" class="count-pill">0</span>
+          </button>
+          <button type="button" id="openFullPageBtn" class="btn btn-icon" title="在新分頁開啟全頁大視窗" aria-label="在新分頁開啟全頁大視窗" hidden>⛶</button>
+          <button type="button" id="themeToggleBtn" class="btn btn-icon" title="切換曜石暗色 / 宣紙晨光" aria-label="切換色彩主題">☀️</button>
+          <button type="button" id="refreshBtn" class="btn btn-icon" title="向雲端重新同步最新資料" aria-label="重新同步資料">🔄</button>
+          <button type="button" id="settingsBtn" class="btn btn-icon" title="連線與 API Key 設定" aria-label="開啟設定">⚙️</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="workspace-container">
+      <!-- 分頁 1：雙圖畫廊與積木庫 -->
+      <section id="tabGallery" class="tab-panel is-active" aria-label="雙圖畫廊與咒語積木庫">
+        <div class="filter-panel">
+          <div class="filter-search-row">
+            <label class="search-box">
+              <span class="search-icon" aria-hidden="true">🔍</span>
+              <input id="gallerySearch" type="search" placeholder="搜尋畫作標題、編號、咒語關鍵詞、改寫重點..." />
+            </label>
+            <select id="galleryBlockCategory" aria-label="積木類別篩選">
+              <option value="">全部積木類別</option>
+              <option value="style">畫風媒材</option>
+              <option value="lighting">光影氛圍</option>
+              <option value="composition">構圖鏡頭</option>
+              <option value="palette">色彩情緒</option>
+              <option value="texture">質感技法</option>
+              <option value="aspectRatio">畫幅比例</option>
+            </select>
+            <select id="galleryBlockLabel" aria-label="指定積木項目篩選">
+              <option value="">全部積木標籤</option>
+            </select>
+            <select id="gallerySort" aria-label="排序方式">
+              <option value="num-desc">最新編號 ↓</option>
+              <option value="num-asc">最早編號 ↑</option>
+              <option value="views-desc">美術館人氣 ↓</option>
+              <option value="random">隨機靈感洗牌</option>
+            </select>
+          </div>
+
+          <div class="chip-row" id="statusFilterChips" role="group" aria-label="作品狀態篩選">
+            <button type="button" class="filter-chip is-active" data-status="all">全部作品</button>
+            <button type="button" class="filter-chip" data-status="gallery">🏛️ (V) 雲巔美術館</button>
+            <button type="button" class="filter-chip" data-status="dual-img">⚖️ 雙圖 PK</button>
+            <button type="button" class="filter-chip" data-status="dual-prompt">✍️ 雙版改寫</button>
+            <button type="button" class="filter-chip" data-status="win-gemini">✨ Gemini 勝出</button>
+            <button type="button" class="filter-chip" data-status="win-chatgpt">🎨 ChatGPT 勝出</button>
+            <button type="button" class="filter-chip" data-status="win-both">🤝 雙圖並列</button>
+          </div>
+
+          <div class="filter-meta-bar">
+            <span id="galleryResultMeta">顯示 0 件作品</span>
+            <button type="button" id="resetFiltersBtn" class="btn-link" hidden>清除所有篩選</button>
+          </div>
+        </div>
+
+        <div id="galleryGrid" class="gallery-grid" aria-live="polite"></div>
+
+        <div id="galleryLoadMoreWrap" class="load-more-wrap" hidden>
+          <button type="button" id="loadMoreBtn" class="btn btn-secondary">載入更多作品</button>
+        </div>
+      </section>
+
+      <!-- 分頁 2：創作副駕 -->
+      <section id="tabCopilot" class="tab-panel" aria-label="創作副駕與指令包組裝" hidden>
+        <div class="copilot-layout">
+          <div class="copilot-left">
+            <div class="panel-card">
+              <div class="panel-header">
+                <h2>⚡ 想法 → 專屬美學咒語</h2>
+                <span class="mode-pill" id="copilotModePill">免 API Key 指令包模式</span>
+              </div>
+              <label class="field">
+                <span>1. 描述您腦中的畫面想法（中文即可）</span>
+                <textarea id="copilotIdea" rows="4" placeholder="例如：清晨薄霧中的嘉義老木造火車站月台，一隻橘貓蹲在長椅旁，透明水彩暈染搭配一點金色逆光晨曦與大量留白..."></textarea>
+              </label>
+
+              <div class="quick-ideas">
+                <span class="muted-label">靈感快選：</span>
+                <button type="button" class="mini-chip" data-idea="清晨薄霧中的老木造火車站，透明水彩暈染搭配溫暖金色逆光與大量留白">🚉 霧中老車站水彩</button>
+                <button type="button" class="mini-chip" data-idea="從撕開的素描本紙張破框而出的微縮台灣高山湖泊，黃昏暖光與冷灰背景強烈對比">🏔️ 破框微縮高山湖</button>
+                <button type="button" class="mini-chip" data-idea="現代水墨寫意搭配局部金箔與靛藍潑墨，一位旅人撐傘走過雨夜石橋倒影">🌧️ 水墨雨夜石橋</button>
+              </div>
+
+              <div class="copilot-options-grid">
+                <label class="field">
+                  <span>目標繪圖模型</span>
+                  <select id="copilotTargetModel">
+                    <option value="auto">自動依歷史勝率推薦</option>
+                    <option value="gemini">Gemini (Nano Banana 2)</option>
+                    <option value="chatgpt">ChatGPT Image</option>
+                    <option value="both">雙模型通用</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>預期畫幅比例</span>
+                  <select id="copilotAspect">
+                    <option value="1:1">1:1 正方形</option>
+                    <option value="3:4">3:4 直式人像 / 海報</option>
+                    <option value="4:5">4:5 社群直幅</option>
+                    <option value="9:16">9:16 滿版直立</option>
+                    <option value="16:9">16:9 寬景電影</option>
+                    <option value="2:3">2:3 經典攝影</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <div class="panel-card">
+              <div class="panel-header">
+                <h3>🧺 已選咒語積木混搭籃 (<span id="copilotBasketCount">0</span>)</h3>
+                <div class="btn-row-inline">
+                  <button type="button" id="randomMixBtn" class="btn btn-chip">🎲 隨機混搭 3 塊</button>
+                  <button type="button" id="clearBasketBtn" class="btn btn-chip">清空</button>
+                </div>
+              </div>
+              <div id="copilotBasketChips" class="basket-chips"></div>
+              <div class="custom-block-row">
+                <input id="customBlockInput" type="text" placeholder="手動加入自訂詞彙或風格積木（如：宣紙飛白、低角度仰拍）" />
+                <button type="button" id="addCustomBlockBtn" class="btn btn-secondary">加入</button>
+              </div>
+            </div>
+
+            <div class="panel-card">
+              <div class="panel-header">
+                <h3>🧭 匹配的歷史美學 DNA 與模型建議</h3>
+              </div>
+              <div id="modelAdviceBanner" class="advice-banner"></div>
+              <div id="copilotMatchedWorks" class="matched-works-list"></div>
+            </div>
+          </div>
+
+          <div class="copilot-right">
+            <div class="panel-card sticky-card">
+              <div class="panel-header">
+                <h3>📦 大師指令包（貼進 Chrome Gemini App）</h3>
+                <button type="button" id="copyPromptPackBtn" class="btn btn-primary">📋 一鍵複製指令包</button>
+              </div>
+              <p class="hint-text">
+                已自動融入您過去最有效的歷史範例與選用積木，並要求 Gemini 附帶「中英對照術語與下指令邏輯」讓您邊畫邊學。
+              </p>
+              <pre id="promptPackOutput" class="prompt-pack-pre"></pre>
+
+              <div class="direct-ai-box">
+                <div class="panel-header">
+                  <h4>✨ 站內直接生成（選填 Gemini API Key）</h4>
+                  <button type="button" id="openApiKeySettingsBtn" class="btn-link">設定 API Key</button>
+                </div>
+                <p id="directAiHint" class="hint-text">目前為預設免 API Key 模式。若未來於「⚙️ 設定」填入 Gemini API Key，即可在站內直接呼叫生成結果。</p>
+                <div class="btn-row-inline">
+                  <button type="button" id="runDirectAiBtn" class="btn btn-secondary" disabled>✨ 站內直接生成 Prompt</button>
+                  <button type="button" id="copyDirectAiBtn" class="btn btn-chip" hidden>📋 複製生成結果</button>
+                </div>
+                <div id="directAiResult" class="direct-ai-result" hidden></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 分頁 3：個人學習室與雙語活字典 -->
+      <section id="tabLearning" class="tab-panel" aria-label="個人繪圖學習室與活字典" hidden>
+        <div id="learningKpis" class="kpi-grid"></div>
+
+        <div class="learning-two-col">
+          <section class="panel-card">
+            <div class="panel-header">
+              <h2>⚖️ Gemini vs ChatGPT 實戰勝率雷達</h2>
+              <span class="muted-label">以實際入選「雲巔美術館」為準</span>
+            </div>
+            <div id="modelWinBars"></div>
+            <h3 class="sub-heading">依畫風分類的模型表現</h3>
+            <div id="styleModelMatrix" class="style-matrix"></div>
+          </section>
+
+          <section class="panel-card">
+            <div class="panel-header">
+              <h2>🧬 張醫師的風格光譜 Top 12</h2>
+              <span class="muted-label">點擊標籤直接篩選作品</span>
+            </div>
+            <div id="styleSpectrum" class="spectrum-list"></div>
+          </section>
+        </div>
+
+        <section class="panel-card glossary-section">
+          <div class="panel-header glossary-header">
+            <div>
+              <h2>📖 個人中英雙語活字典 (<span id="glossaryTotalBadge">0</span> 詞條)</h2>
+              <p class="hint-text">提煉自您 188 份創作筆記的「特殊修飾詞說明」，點擊任一詞條可展開自己畫過的實例縮圖。</p>
+            </div>
+            <label class="search-box glossary-search">
+              <span class="search-icon" aria-hidden="true">🔍</span>
+              <input id="glossarySearch" type="search" placeholder="搜尋中文或英文術語（如 Octane、留白、水彩）..." />
+            </label>
+          </div>
+
+          <div class="chip-row" id="glossaryCatChips" role="group" aria-label="詞條分類">
+            <button type="button" class="filter-chip is-active" data-cat="all">全部分類</button>
+            <button type="button" class="filter-chip" data-cat="畫風媒材">畫風媒材</button>
+            <button type="button" class="filter-chip" data-cat="光影氛圍">光影氛圍</button>
+            <button type="button" class="filter-chip" data-cat="構圖鏡頭">構圖鏡頭</button>
+            <button type="button" class="filter-chip" data-cat="質感技法">質感技法</button>
+            <button type="button" class="filter-chip" data-cat="色彩情緒">色彩情緒</button>
+            <button type="button" class="filter-chip" data-cat="進階渲染">進階渲染</button>
+          </div>
+
+          <div id="glossaryList" class="glossary-grid"></div>
+          <div id="glossaryLoadMoreWrap" class="load-more-wrap" hidden>
+            <button type="button" id="glossaryMoreBtn" class="btn btn-secondary">顯示更多詞條</button>
+          </div>
+        </section>
+      </section>
+    </main>
+  </div>
+
+  <!-- 作品深度鑑賞燈箱 -->
+  <dialog id="workModal" class="studio-dialog work-dialog" closedby="any" aria-labelledby="workModalTitle">
+    <div class="dialog-header">
+      <div>
+        <div id="workModalBadges" class="modal-badges"></div>
+        <h2 id="workModalTitle">作品詳情</h2>
+      </div>
+      <button type="button" class="btn btn-icon dialog-close" data-close-dialog="workModal" aria-label="關閉視窗">✕</button>
+    </div>
+    <div id="workModalBody" class="dialog-body"></div>
+  </dialog>
+
+  <!-- 混搭籃抽屜視窗 -->
+  <dialog id="basketModal" class="studio-dialog small-dialog" closedby="any" aria-labelledby="basketModalTitle">
+    <div class="dialog-header">
+      <h2 id="basketModalTitle">🧺 咒語積木混搭籃</h2>
+      <button type="button" class="btn btn-icon dialog-close" data-close-dialog="basketModal" aria-label="關閉視窗">✕</button>
+    </div>
+    <div id="basketModalBody" class="dialog-body"></div>
+  </dialog>
+
+  <!-- 設定視窗 -->
+  <dialog id="settingsModal" class="studio-dialog small-dialog" closedby="any" aria-labelledby="settingsModalTitle">
+    <div class="dialog-header">
+      <h2 id="settingsModalTitle">⚙️ 畫坊連線與進階設定</h2>
+      <button type="button" class="btn btn-icon dialog-close" data-close-dialog="settingsModal" aria-label="關閉視窗">✕</button>
+    </div>
+    <div class="dialog-body">
+      <form id="settingsForm" class="unlock-form">
+        <label class="field">
+          <span>GAS Web App 網址</span>
+          <input id="settingsGasUrl" type="url" required />
+        </label>
+        <label class="field">
+          <span>私人通關密鑰 (Access Token)</span>
+          <input id="settingsToken" type="password" required />
+        </label>
+        <hr class="divider" />
+        <label class="field">
+          <span>Gemini API Key（選填，保留給未來站內直出使用）</span>
+          <input id="settingsGeminiKey" type="password" placeholder="未填寫（目前使用免 API Key 指令包模式）" autocomplete="off" />
+        </label>
+        <label class="field">
+          <span>Gemini 模型名稱</span>
+          <input id="settingsGeminiModel" type="text" value="gemini-2.5-flash" />
+        </label>
+        <div class="info-box">
+          <div><strong>目前隱私模式：</strong><span id="settingsAccessMode">private</span></div>
+          <div><strong>縮圖本地快取：</strong>採 IndexedDB 私人快取，只存於本機瀏覽器。</div>
+        </div>
+        <div class="settings-actions">
+          <button type="submit" class="btn btn-primary">儲存設定並重新連線</button>
+          <button type="button" id="clearThumbCacheBtn" class="btn btn-secondary">清除縮圖快取</button>
+          <button type="button" id="logoutBtn" class="btn btn-danger">鎖定並清除本機密鑰</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

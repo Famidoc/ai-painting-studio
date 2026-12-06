@@ -1,0 +1,17 @@
+{
+  "name": "雲巔畫坊 — AI Painting Studio",
+  "short_name": "雲巔畫坊",
+  "description": "張文華醫師的私人 AI 繪圖靈感庫、雙模型 PK 畫廊、咒語積木混搭與創作副駕",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0b1420",
+  "theme_color": "#0b1420",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

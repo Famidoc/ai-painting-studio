@@ -1,0 +1,45 @@
+{
+  "manifest_version": 3,
+  "name": "雲巔畫坊 — AI Painting Studio",
+  "short_name": "雲巔畫坊",
+  "version": "1.0.0",
+  "description": "張文華醫師的私人 AI 繪圖靈感庫、雙模型 PK 畫廊、咒語積木混搭與 Gemini App 創作副駕側邊欄。",
+  "permissions": [
+    "sidePanel",
+    "storage",
+    "contextMenus",
+    "alarms"
+  ],
+  "host_permissions": [
+    "https://script.google.com/*",
+    "https://script.googleusercontent.com/*",
+    "https://generativelanguage.googleapis.com/*"
+  ],
+  "side_panel": {
+    "default_path": "sidepanel/index.html"
+  },
+  "action": {
+    "default_title": "開啟 雲巔畫坊 (Alt+Shift+P)",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "background": {
+    "service_worker": "service-worker.js"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+P"
+      },
+      "description": "開啟雲巔畫坊側邊欄"
+    }
+  }
+}

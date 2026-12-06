@@ -31,17 +31,36 @@ function getAccessMode_() {
   return saved || DEFAULT_ACCESS_MODE;
 }
 
-function verifyToken_(e, bodyObj) {
-  var mode = getAccessMode_();
-  if (mode === 'private') {
-    var paramToken = (e && e.parameter && e.parameter.token) ? String(e.parameter.token) : '';
-    var bodyToken = (bodyObj && bodyObj.token) ? String(bodyObj.token) : '';
-    var token = paramToken || bodyToken;
-    if (token !== STUDIO_ACCESS_TOKEN) {
-      return false;
-    }
+function extractToken_(e, bodyObj) {
+  var paramToken = (e && e.parameter && e.parameter.token) ? String(e.parameter.token) : '';
+  var bodyToken = (bodyObj && bodyObj.token) ? String(bodyObj.token) : '';
+  return paramToken || bodyToken;
+}
+
+function isAdminAuthorized_(e, bodyObj) {
+  return extractToken_(e, bodyObj) === STUDIO_ACCESS_TOKEN;
+}
+
+function isReadAuthorized_(e, bodyObj) {
+  if (getAccessMode_() === 'private') {
+    return isAdminAuthorized_(e, bodyObj);
   }
   return true;
+}
+
+function isPublicGalleryImage_(fileId) {
+  if (!fileId) return false;
+  var sheets = ensureSheets_();
+  var rawWorks = readSheetAsObjects_(sheets.worksSheet, WORKS_HEADERS);
+  for (var i = 0; i < rawWorks.length; i++) {
+    var w = rawWorks[i];
+    var isGal = Boolean(w.isGallery === true || String(w.isGallery).toUpperCase() === 'TRUE');
+    if (!isGal) continue;
+    if (String(w.geminiImgId || '') === fileId || String(w.chatgptImgId || '') === fileId) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function getAiPaintingFolder_() {
@@ -137,9 +156,13 @@ function extFromContentType_(contentType) {
   return '.png';
 }
 
-function saveImageIdempotent_(folder, fileName, blob) {
+function saveImageIdempotent_(folder, fileName, blob, overwrite) {
   var iter = folder.getFilesByName(fileName);
-  if (iter.hasNext()) {
+  if (overwrite) {
+    while (iter.hasNext()) {
+      iter.next().setTrashed(true);
+    }
+  } else if (iter.hasNext()) {
     return iter.next().getId();
   }
   var copyBlob = blob.copyBlob().setName(fileName);
@@ -355,7 +378,7 @@ function groupLinesByElement_(lineObjs) {
   return groups;
 }
 
-function parsePaintingDoc_(docId, meta, imageFolder, saveImages) {
+function parsePaintingDoc_(docId, meta, imageFolder, saveImages, overwriteImages) {
   var doc = DocumentApp.openById(docId);
   var body = doc.getBody();
   var numChildren = body.getNumChildren();
@@ -427,11 +450,11 @@ function parsePaintingDoc_(docId, meta, imageFolder, saveImages) {
   if (saveImages && imageFolder) {
     if (geminiBlob) {
       var gExt = extFromContentType_(geminiBlob.getContentType());
-      geminiImgId = saveImageIdempotent_(imageFolder, docId + '_gemini' + gExt, geminiBlob);
+      geminiImgId = saveImageIdempotent_(imageFolder, docId + '_gemini' + gExt, geminiBlob, Boolean(overwriteImages));
     }
     if (chatgptBlob) {
       var cExt = extFromContentType_(chatgptBlob.getContentType());
-      chatgptImgId = saveImageIdempotent_(imageFolder, docId + '_chatgpt' + cExt, chatgptBlob);
+      chatgptImgId = saveImageIdempotent_(imageFolder, docId + '_chatgpt' + cExt, chatgptBlob, Boolean(overwriteImages));
     }
   }
 
@@ -642,6 +665,41 @@ function upsertConfigKey_(configSheet, key, value) {
   configSheet.appendRow([key, value]);
 }
 
+function pruneOrphanWorks_(worksSheet, activeDocs) {
+  if (!activeDocs || activeDocs.length === 0) return 0;
+  var lastRow = worksSheet.getLastRow();
+  if (lastRow <= 1) return 0;
+
+  var activeSet = {};
+  for (var i = 0; i < activeDocs.length; i++) {
+    activeSet[String(activeDocs[i].docId || '')] = true;
+  }
+
+  var allRows = worksSheet.getRange(2, 1, lastRow - 1, WORKS_HEADERS.length).getValues();
+  var keptRows = [];
+  var nonEmptyCount = 0;
+  for (var r = 0; r < allRows.length; r++) {
+    var docId = String(allRows[r][0] || '');
+    if (!docId) continue;
+    nonEmptyCount++;
+    if (activeSet[docId]) {
+      keptRows.push(allRows[r]);
+    }
+  }
+
+  var removedCount = nonEmptyCount - keptRows.length;
+  if (removedCount > 0) {
+    if (keptRows.length > 0) {
+      worksSheet.getRange(2, 1, keptRows.length, WORKS_HEADERS.length).setValues(keptRows);
+    }
+    var trailingCount = allRows.length - keptRows.length;
+    if (trailingCount > 0) {
+      worksSheet.getRange(2 + keptRows.length, 1, trailingCount, WORKS_HEADERS.length).clearContent();
+    }
+  }
+  return removedCount;
+}
+
 function syncBatch_(start, limit, force) {
   var sheets = ensureSheets_();
   var worksSheet = sheets.worksSheet;
@@ -685,7 +743,7 @@ function syncBatch_(start, limit, force) {
     }
 
     try {
-      var parsed = parsePaintingDoc_(meta.docId, meta, imageFolder, true);
+      var parsed = parsePaintingDoc_(meta.docId, meta, imageFolder, true, Boolean(existing || force));
       var prev = existing ? existing.rowValues : null;
       var rowOut = [
         parsed.docId,
@@ -733,7 +791,9 @@ function syncBatch_(start, limit, force) {
   }
 
   var done = end >= total;
+  var removedCount = 0;
   if (done) {
+    removedCount = pruneOrphanWorks_(worksSheet, docs);
     upsertConfigKey_(sheets.configSheet, 'LAST_SYNC_AT', nowIso);
     upsertConfigKey_(sheets.configSheet, 'TOTAL_WORKS', total);
   }
@@ -744,6 +804,7 @@ function syncBatch_(start, limit, force) {
     limit: limit,
     processed: processed,
     skipped: skipped,
+    removedCount: removedCount,
     failedCount: failed.length,
     failed: failed,
     nextStart: end,
@@ -1222,10 +1283,18 @@ function classifyGlossaryTerm_(zh, en, expl) {
   return '畫風媒材';
 }
 
+function appendUniqueAliases_(entry, enStr) {
+  var clean = String(enStr || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return;
+  var low = clean.toLowerCase();
+  if (!entry.enAliasSet[low]) {
+    entry.enAliasSet[low] = true;
+    entry.termEnList.push(clean);
+  }
+}
+
 function buildGlossary_(works) {
   var rawEntries = [];
-  var zhToEnKey = {};
-
   for (var i = 0; i < works.length; i++) {
     var w = works[i];
     var docId = w.docId;
@@ -1245,72 +1314,107 @@ function buildGlossary_(works) {
       if (/^[\d\s:\-\.]+$/.test(zhClean || en)) continue;
       if (GLOSSARY_STOPWORDS_[zhClean]) continue;
       if (expl.length < 6) continue;
-
-      if (en) {
-        var ek = en.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-        if (ek && zhClean && zhClean.length >= 2 && !zhToEnKey[zhClean.toLowerCase()]) {
-          zhToEnKey[zhClean.toLowerCase()] = ek;
-        }
-      }
       rawEntries.push({ docId: docId, zh: zh, en: en, expl: expl, zhClean: zhClean });
     }
   }
 
   var merged = {};
+  var zhToGroup = {};
+  var enToGroup = {};
+  var nextGroupId = 1;
+
   for (var r = 0; r < rawEntries.length; r++) {
     var ent = rawEntries[r];
-    var key = '';
-    if (ent.en) {
-      key = ent.en.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-    } else if (zhToEnKey[ent.zhClean.toLowerCase()]) {
-      key = zhToEnKey[ent.zhClean.toLowerCase()];
-    } else {
-      key = ent.zhClean.toLowerCase().replace(/[^\w\u4e00-\u9fff]+/g, '');
-    }
-    if (!key || /^\d+$/.test(key)) continue;
+    var hasZh = /[\u4e00-\u9fff]/.test(ent.zhClean) && ent.zhClean.length >= 2;
+    var zhKey = hasZh ? ent.zhClean.toLowerCase() : ent.zhClean.toLowerCase().replace(/[^\w\u4e00-\u9fff]+/g, '');
+    var enSlug = ent.en ? ent.en.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') : '';
+    if ((!zhKey && !enSlug) || (/^\d+$/.test(zhKey) && !enSlug)) continue;
 
-    if (!merged[key]) {
-      merged[key] = {
-        termKey: key,
+    var groupKey = '';
+    if (zhKey && zhToGroup[zhKey]) {
+      groupKey = zhToGroup[zhKey];
+    } else if (enSlug && enToGroup[enSlug]) {
+      groupKey = enToGroup[enSlug];
+    } else {
+      groupKey = 'g_' + (nextGroupId++);
+      merged[groupKey] = {
         termZh: ent.zh || ent.en,
-        termEn: ent.en,
+        zhClean: ent.zhClean,
+        termEnList: [],
+        enAliasSet: {},
         category: classifyGlossaryTerm_(ent.zh, ent.en, ent.expl),
         explanation: ent.expl,
         docIds: [],
         docIdSet: {}
       };
-    } else {
-      if (ent.expl.length > merged[key].explanation.length) {
-        merged[key].explanation = ent.expl;
-      }
-      if (!merged[key].termEn && ent.en) {
-        merged[key].termEn = ent.en;
-      }
     }
 
-    if (!merged[key].docIdSet[ent.docId]) {
-      merged[key].docIdSet[ent.docId] = true;
-      merged[key].docIds.push(ent.docId);
+    if (zhKey && !zhToGroup[zhKey]) zhToGroup[zhKey] = groupKey;
+    if (enSlug && !enToGroup[enSlug]) enToGroup[enSlug] = groupKey;
+
+    var grp = merged[groupKey];
+    if (ent.expl.length > grp.explanation.length) {
+      grp.explanation = ent.expl;
+    }
+    if (ent.zh && ent.zh.length < grp.termZh.length && /[\u4e00-\u9fff]/.test(ent.zh)) {
+      grp.termZh = ent.zh;
+    }
+    appendUniqueAliases_(grp, ent.en);
+
+    if (!grp.docIdSet[ent.docId]) {
+      grp.docIdSet[ent.docId] = true;
+      grp.docIds.push(ent.docId);
     }
   }
 
   var keys = Object.keys(merged);
+  var usedTermKeys = {};
   for (var k = 0; k < keys.length; k++) {
     var entry = merged[keys[k]];
+    var baseKey = '';
+    if (entry.termEnList.length > 0) {
+      baseKey = entry.termEnList[0].toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    }
+    if (!baseKey) {
+      baseKey = (entry.zhClean || entry.termZh).toLowerCase().replace(/[^\w\u4e00-\u9fff]+/g, '');
+    }
+    if (!baseKey) baseKey = 'term_' + (k + 1);
+    var uniqueKey = baseKey;
+    var suffix = 2;
+    while (usedTermKeys[uniqueKey]) {
+      uniqueKey = baseKey + '_' + suffix;
+      suffix++;
+    }
+    usedTermKeys[uniqueKey] = true;
+    entry.termKey = uniqueKey;
+    entry.termEn = entry.termEnList.slice(0, 3).join(' / ');
+
     var zhCore = entry.termZh.replace(/[\(（].*?[\)）]/g, '').trim();
     if (GLOSSARY_STOPWORDS_[zhCore.replace(/\s+/g, '')]) continue;
-    var enTerm = entry.termEn;
-    var enRegex = (enTerm && enTerm.length >= 4)
-      ? new RegExp('\\b' + enTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'i')
-      : null;
+
+    var enRegexes = [];
+    for (var ea = 0; ea < entry.termEnList.length; ea++) {
+      var alias = entry.termEnList[ea];
+      if (alias && alias.length >= 4) {
+        enRegexes.push(new RegExp('\\b' + alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'i'));
+      }
+    }
 
     for (var wIdx = 0; wIdx < works.length; wIdx++) {
       var wk = works[wIdx];
       if (entry.docIdSet[wk.docId]) continue;
       var hay = String(wk.modifiedPrompt || '') + '\n' + String(wk.whyAnalysis || '');
       var hit = false;
-      if (zhCore && zhCore.length >= 3 && hay.indexOf(zhCore) !== -1) hit = true;
-      else if (enRegex && enRegex.test(hay)) hit = true;
+      if (zhCore && zhCore.length >= 3 && hay.indexOf(zhCore) !== -1) {
+        hit = true;
+      } else {
+        for (var rxIdx = 0; rxIdx < enRegexes.length; rxIdx++) {
+          if (enRegexes[rxIdx].test(hay)) {
+            hit = true;
+            break;
+          }
+        }
+      }
       if (hit) {
         entry.docIdSet[wk.docId] = true;
         entry.docIds.push(wk.docId);
@@ -1385,7 +1489,7 @@ function runCloudIncrementalSync_(maxNewPerCall) {
     var dMeta = toProcess[p];
     var prevObj = existingMap[dMeta.docId];
     try {
-      var parsed = parsePaintingDoc_(dMeta.docId, dMeta, imageFolder, true);
+      var parsed = parsePaintingDoc_(dMeta.docId, dMeta, imageFolder, true, Boolean(prevObj));
       var prev = prevObj ? prevObj.rowValues : null;
       var rowOut = [
         parsed.docId,
@@ -1436,8 +1540,10 @@ function runCloudIncrementalSync_(maxNewPerCall) {
   var remaining = Math.max(0, pendingDocs.length - toProcess.length);
   var glossaryCount = 0;
   var islandMatched = 0;
+  var removedCount = 0;
 
   if (remaining === 0) {
+    removedCount = pruneOrphanWorks_(worksSheet, docs);
     var allObjs = readSheetAsObjects_(worksSheet, WORKS_HEADERS);
     var islandImgs = fetchIslandImages_();
     var matches = islandImgs ? matchIslandImages_(allObjs, islandImgs) : null;
@@ -1501,6 +1607,7 @@ function runCloudIncrementalSync_(maxNewPerCall) {
     ok: true,
     processed: processed,
     skipped: docs.length - pendingDocs.length,
+    removedCount: removedCount,
     failedCount: failed.length,
     failed: failed,
     remaining: remaining,
@@ -1549,11 +1656,16 @@ function authorizeAndTest() {
 
 function doGet(e) {
   try {
-    if (!verifyToken_(e, null)) {
+    var action = (e && e.parameter && e.parameter.action) ? String(e.parameter.action) : 'ping';
+    var isAdminAction = (action === 'list' || action === 'syncBatch' || action === 'syncNew' || action === 'inspect');
+
+    if (isAdminAction) {
+      if (!isAdminAuthorized_(e, null)) {
+        return jsonResponse_({ ok: false, error: 'Unauthorized' });
+      }
+    } else if (!isReadAuthorized_(e, null)) {
       return jsonResponse_({ ok: false, error: 'Unauthorized' });
     }
-
-    var action = (e && e.parameter && e.parameter.action) ? String(e.parameter.action) : 'ping';
 
     if (action === 'ping') {
       var listRes = listAllDocsSorted_();
@@ -1601,6 +1713,9 @@ function doGet(e) {
       if (!fileId) {
         return jsonResponse_({ ok: false, error: 'Missing id parameter' });
       }
+      if (getAccessMode_() === 'gallery_only' && !isAdminAuthorized_(e, null) && !isPublicGalleryImage_(fileId)) {
+        return jsonResponse_({ ok: false, error: 'Unauthorized' });
+      }
       var sz = (e.parameter && e.parameter.sz) ? e.parameter.sz : '800';
       return jsonResponse_(fetchThumbDataUrl_(fileId, sz));
     }
@@ -1637,8 +1752,7 @@ function doGet(e) {
   } catch (err) {
     return jsonResponse_({
       ok: false,
-      error: err && err.message ? err.message : String(err),
-      stack: err && err.stack ? err.stack : ''
+      error: err && err.message ? err.message : String(err)
     });
   }
 }
@@ -1649,7 +1763,7 @@ function doPost(e) {
     if (e && e.postData && e.postData.contents) {
       body = JSON.parse(e.postData.contents);
     }
-    if (!verifyToken_(e, body)) {
+    if (!isAdminAuthorized_(e, body)) {
       return jsonResponse_({ ok: false, error: 'Unauthorized' });
     }
 
@@ -1683,8 +1797,7 @@ function doPost(e) {
   } catch (err) {
     return jsonResponse_({
       ok: false,
-      error: err && err.message ? err.message : String(err),
-      stack: err && err.stack ? err.stack : ''
+      error: err && err.message ? err.message : String(err)
     });
   }
 }

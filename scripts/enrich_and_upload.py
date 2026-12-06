@@ -325,9 +325,10 @@ def classify_glossary_term(term_zh, term_en, explanation):
 
 def build_glossary(works):
     merged = {}
-    zh_to_en_key = {}
+    zh_to_group = {}
+    en_to_group = {}
+    next_group_id = 1
 
-    # Pass 1a: collect all bilingual / curated entries first so pure-zh aliases merge into them
     raw_entries = []
     for w in works:
         doc_id = w["docId"]
@@ -352,47 +353,74 @@ def build_glossary(works):
             raw_entries.append((doc_id, zh, en, expl, zh_clean))
 
     for doc_id, zh, en, expl, zh_clean in raw_entries:
-        if en:
-            key = re.sub(r"[^a-z0-9]+", "_", en.lower()).strip("_")
-            if zh_clean and len(zh_clean) >= 2:
-                zh_to_en_key.setdefault(zh_clean.lower(), key)
-        else:
-            key = ""
-
-    for doc_id, zh, en, expl, zh_clean in raw_entries:
-        if en:
-            key = re.sub(r"[^a-z0-9]+", "_", en.lower()).strip("_")
-        elif zh_clean.lower() in zh_to_en_key:
-            key = zh_to_en_key[zh_clean.lower()]
-        else:
-            key = re.sub(r"[^\w\u4e00-\u9fff]+", "", zh_clean.lower())
-        if not key or re.fullmatch(r"\d+", key):
+        has_zh = bool(re.search(r"[\u4e00-\u9fff]", zh_clean)) and len(zh_clean) >= 2
+        zh_key = zh_clean.lower() if has_zh else re.sub(r"[^\w\u4e00-\u9fff]+", "", zh_clean.lower())
+        en_slug = re.sub(r"[^a-z0-9]+", "_", en.lower()).strip("_") if en else ""
+        if (not zh_key and not en_slug) or (re.fullmatch(r"\d+", zh_key) and not en_slug):
             continue
 
-        if key not in merged:
-            merged[key] = {
-                "termKey": key,
+        if zh_key and zh_key in zh_to_group:
+            group_key = zh_to_group[zh_key]
+        elif en_slug and en_slug in en_to_group:
+            group_key = en_to_group[en_slug]
+        else:
+            group_key = f"g_{next_group_id}"
+            next_group_id += 1
+            merged[group_key] = {
                 "termZh": zh or en,
-                "termEn": en,
+                "zhClean": zh_clean,
+                "termEnList": [],
+                "enAliasSet": set(),
                 "category": classify_glossary_term(zh, en, expl),
                 "explanation": expl,
                 "docIds": [],
             }
-        else:
-            if len(expl) > len(merged[key]["explanation"]):
-                merged[key]["explanation"] = expl
-            if not merged[key]["termEn"] and en:
-                merged[key]["termEn"] = en
 
-        if doc_id not in merged[key]["docIds"]:
-            merged[key]["docIds"].append(doc_id)
+        if zh_key and zh_key not in zh_to_group:
+            zh_to_group[zh_key] = group_key
+        if en_slug and en_slug not in en_to_group:
+            en_to_group[en_slug] = group_key
 
-    # Second pass: link additional works whose prompts/whyAnalysis mention the term
-    for entry in merged.values():
+        grp = merged[group_key]
+        if len(expl) > len(grp["explanation"]):
+            grp["explanation"] = expl
+        if zh and len(zh) < len(grp["termZh"]) and re.search(r"[\u4e00-\u9fff]", zh):
+            grp["termZh"] = zh
+
+        clean_en = re.sub(r"\s+", " ", en).strip()
+        if clean_en and clean_en.lower() not in grp["enAliasSet"]:
+            grp["enAliasSet"].add(clean_en.lower())
+            grp["termEnList"].append(clean_en)
+
+        if doc_id not in grp["docIds"]:
+            grp["docIds"].append(doc_id)
+
+    used_term_keys = set()
+    for idx, entry in enumerate(merged.values(), start=1):
+        base_key = ""
+        if entry["termEnList"]:
+            base_key = re.sub(r"[^a-z0-9]+", "_", entry["termEnList"][0].lower()).strip("_")
+        if not base_key:
+            base_key = re.sub(r"[^\w\u4e00-\u9fff]+", "", (entry["zhClean"] or entry["termZh"]).lower())
+        if not base_key:
+            base_key = f"term_{idx}"
+        unique_key = base_key
+        suffix = 2
+        while unique_key in used_term_keys:
+            unique_key = f"{base_key}_{suffix}"
+            suffix += 1
+        used_term_keys.add(unique_key)
+        entry["termKey"] = unique_key
+        entry["termEn"] = " / ".join(entry["termEnList"][:3])
+
         zh_core = re.sub(r"[\(（].*?[\)）]", "", entry["termZh"]).strip()
-        en = entry["termEn"]
         if zh_core.replace(" ", "") in GLOSSARY_STOPWORDS:
             continue
+        en_regexes = [
+            re.compile(r"\b" + re.escape(alias) + r"\b", re.IGNORECASE)
+            for alias in entry["termEnList"]
+            if alias and len(alias) >= 4
+        ]
         for w in works:
             if w["docId"] in entry["docIds"]:
                 continue
@@ -400,8 +428,11 @@ def build_glossary(works):
             matched = False
             if zh_core and len(zh_core) >= 3 and zh_core in hay:
                 matched = True
-            elif en and len(en) >= 4 and re.search(r"\b" + re.escape(en) + r"\b", hay, re.IGNORECASE):
-                matched = True
+            else:
+                for rx in en_regexes:
+                    if rx.search(hay):
+                        matched = True
+                        break
             if matched:
                 entry["docIds"].append(w["docId"])
 

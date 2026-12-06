@@ -7,6 +7,7 @@
   <meta name="theme-color" content="#0b1420" />
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Sans+TC:wght@400;500;600;700&family=Noto+Serif+TC:wght@600;700&display=swap" rel="stylesheet" />
@@ -54,10 +55,10 @@
           </div>
         </div>
 
-        <nav class="nav-tabs" aria-label="主工作區分頁">
-          <button type="button" class="nav-tab is-active" data-tab="gallery">🎨 <span>畫廊與積木</span></button>
-          <button type="button" class="nav-tab" data-tab="copilot">⚡ <span>創作副駕</span></button>
-          <button type="button" class="nav-tab" data-tab="learning">📚 <span>學習室與活字典</span></button>
+        <nav class="nav-tabs" role="tablist" aria-label="主工作區分頁">
+          <button type="button" id="tabBtnGallery" class="nav-tab is-active" role="tab" aria-selected="true" aria-controls="tabGallery" data-tab="gallery">🎨 <span>畫廊與積木</span></button>
+          <button type="button" id="tabBtnCopilot" class="nav-tab" role="tab" aria-selected="false" aria-controls="tabCopilot" data-tab="copilot">⚡ <span>創作副駕</span></button>
+          <button type="button" id="tabBtnLearning" class="nav-tab" role="tab" aria-selected="false" aria-controls="tabLearning" data-tab="learning">📚 <span>學習室與活字典</span></button>
         </nav>
 
         <div class="topbar-actions">
@@ -76,7 +77,7 @@
 
     <main class="workspace-container">
       <!-- 分頁 1：雙圖畫廊與積木庫 -->
-      <section id="tabGallery" class="tab-panel is-active" aria-label="雙圖畫廊與咒語積木庫">
+      <section id="tabGallery" class="tab-panel is-active" role="tabpanel" aria-labelledby="tabBtnGallery">
         <div class="filter-panel">
           <div class="filter-search-row">
             <label class="search-box">
@@ -127,7 +128,7 @@
       </section>
 
       <!-- 分頁 2：創作副駕 -->
-      <section id="tabCopilot" class="tab-panel" aria-label="創作副駕與指令包組裝" hidden>
+      <section id="tabCopilot" class="tab-panel" role="tabpanel" aria-labelledby="tabBtnCopilot" hidden>
         <div class="copilot-layout">
           <div class="copilot-left">
             <div class="panel-card">
@@ -224,7 +225,7 @@
       </section>
 
       <!-- 分頁 3：個人學習室與雙語活字典 -->
-      <section id="tabLearning" class="tab-panel" aria-label="個人繪圖學習室與活字典" hidden>
+      <section id="tabLearning" class="tab-panel" role="tabpanel" aria-labelledby="tabBtnLearning" hidden>
         <div id="learningKpis" class="kpi-grid"></div>
 
         <div class="learning-two-col">
@@ -251,7 +252,7 @@
           <div class="panel-header glossary-header">
             <div>
               <h2>📖 個人中英雙語活字典 (<span id="glossaryTotalBadge">0</span> 詞條)</h2>
-              <p class="hint-text">提煉自您 188 份創作筆記的「特殊修飾詞說明」，點擊任一詞條可展開自己畫過的實例縮圖。</p>
+              <p class="hint-text">提煉自您 <span id="glossarySourceWorksCount">0</span> 份創作筆記的「特殊修飾詞說明」，點擊任一詞條可展開自己畫過的實例縮圖。</p>
             </div>
             <label class="search-box glossary-search">
               <span class="search-icon" aria-hidden="true">🔍</span>
@@ -286,9 +287,26 @@
         <div id="workModalBadges" class="modal-badges"></div>
         <h2 id="workModalTitle">作品詳情</h2>
       </div>
-      <button type="button" class="btn btn-icon dialog-close" data-close-dialog="workModal" aria-label="關閉視窗">✕</button>
+      <div class="dialog-header-actions">
+        <button type="button" id="workModalPrevBtn" class="btn btn-icon" title="上一件作品 (←)" aria-label="上一件作品">‹</button>
+        <span id="workModalPos" class="modal-pos-label"></span>
+        <button type="button" id="workModalNextBtn" class="btn btn-icon" title="下一件作品 (→)" aria-label="下一件作品">›</button>
+        <button type="button" class="btn btn-icon dialog-close" data-close-dialog="workModal" aria-label="關閉視窗">✕</button>
+      </div>
     </div>
     <div id="workModalBody" class="dialog-body"></div>
+  </dialog>
+
+  <!-- 高畫質原圖放大燈箱 -->
+  <dialog id="imageZoomModal" class="studio-dialog zoom-dialog" closedby="any" aria-label="原圖放大檢視">
+    <div class="dialog-header">
+      <h2 id="zoomModalTitle">高畫質鑑賞</h2>
+      <button type="button" class="btn btn-icon dialog-close" data-close-dialog="imageZoomModal" aria-label="關閉放大視窗">✕</button>
+    </div>
+    <div class="zoom-body">
+      <div id="zoomPlaceholder" class="img-placeholder">載入高畫質原圖中...</div>
+      <img id="zoomImg" class="zoom-img" alt="" />
+    </div>
   </dialog>
 
   <!-- 混搭籃抽屜視窗 -->

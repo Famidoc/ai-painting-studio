@@ -30,7 +30,7 @@ async function flashSuccessBadge() {
   try {
     await chrome.action.setBadgeBackgroundColor({ color: '#10b981' });
     await chrome.action.setBadgeText({ text: '✓' });
-    await chrome.alarms.create(ALARM_CLEAR_BADGE, { delayInMinutes: 0.05 });
+    await chrome.alarms.create(ALARM_CLEAR_BADGE, { delayInMinutes: 0.5 });
   } catch (err) {
     console.warn('flashSuccessBadge failed:', err);
   }

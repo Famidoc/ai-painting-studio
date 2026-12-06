@@ -122,12 +122,13 @@ def main():
 
     with open(os.path.join(WEB_DIR, "index.html"), "r", encoding="utf-8") as f:
         html = f.read()
-    # Remove PWA manifest link in sidepanel copy to prevent harmless 404 warning inside chrome-extension://
+    # Remove PWA manifest & apple-touch-icon links in sidepanel copy to prevent harmless 404 warnings inside chrome-extension://
     html = re.sub(r'\s*<link rel="manifest" href="\./manifest\.json"\s*/?>', "", html)
+    html = re.sub(r'\s*<link rel="apple-touch-icon" href="\./icon-192\.png"\s*/?>', "", html)
     with open(os.path.join(SIDEPANEL_DIR, "index.html"), "w", encoding="utf-8") as f:
         f.write(html)
 
-    # Generate exact-dimension PNG icons
+    # Generate exact-dimension PNG icons for Chrome Extension
     for sz in (16, 48, 128):
         out_path = os.path.join(ICONS_DIR, f"icon-{sz}.png")
         png_bytes = render_studio_icon_png(sz)
@@ -136,9 +137,18 @@ def main():
         verify_png_dimensions(out_path, sz)
         print(f"Generated & verified {out_path} ({sz}x{sz}, {len(png_bytes)} bytes)")
 
+    # Generate PWA PNG icons in web/ (for iOS apple-touch-icon & manifest)
+    for sz in (192, 512):
+        out_path = os.path.join(WEB_DIR, f"icon-{sz}.png")
+        png_bytes = render_studio_icon_png(sz)
+        with open(out_path, "wb") as f:
+            f.write(png_bytes)
+        verify_png_dimensions(out_path, sz)
+        print(f"Generated & verified {out_path} ({sz}x{sz}, {len(png_bytes)} bytes)")
+
     # Sync web files into docs/ for GitHub Pages (main /docs)
     os.makedirs(DOCS_DIR, exist_ok=True)
-    for name in ("index.html", "style.css", "app.js", "manifest.json", "sw.js", "icon.svg"):
+    for name in ("index.html", "style.css", "app.js", "manifest.json", "sw.js", "icon.svg", "icon-192.png", "icon-512.png"):
         shutil.copy2(os.path.join(WEB_DIR, name), os.path.join(DOCS_DIR, name))
     with open(os.path.join(DOCS_DIR, ".nojekyll"), "w", encoding="utf-8") as f:
         f.write("")

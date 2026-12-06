@@ -82,6 +82,11 @@ button, input, select, textarea {
   color: inherit;
 }
 
+:where(.btn, .nav-tab, .filter-chip, .block-chip, .mini-chip, .btn-link, .spectrum-btn, .switch-pill):focus-visible {
+  outline: 2px solid var(--accent-cyan);
+  outline-offset: 2px;
+}
+
 /* ==========================================================================
    Buttons & Inputs
    ========================================================================== */
@@ -1224,6 +1229,66 @@ dialog::backdrop {
   place-items: center;
 }
 
+.pk-img-wrap.is-zoomable {
+  cursor: zoom-in;
+}
+
+.pk-img-wrap.is-zoomable::after {
+  content: '🔍 放大';
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(11, 20, 32, 0.72);
+  color: #f8fafc;
+  font-size: 0.72rem;
+  font-weight: 600;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--transition);
+}
+
+.pk-img-wrap.is-zoomable:hover::after {
+  opacity: 1;
+}
+
+.dialog-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.modal-pos-label {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  min-width: 48px;
+  text-align: center;
+}
+
+.studio-dialog.zoom-dialog {
+  width: min(96vw, 1180px);
+}
+
+.zoom-body {
+  position: relative;
+  min-height: 300px;
+  padding: 12px;
+  display: grid;
+  place-items: center;
+  background: var(--bg-input);
+}
+
+.zoom-img {
+  max-width: 100%;
+  max-height: calc(100dvh - 110px);
+  object-fit: contain;
+  display: block;
+  border-radius: var(--radius-sm);
+}
+
 .pk-img-wrap img {
   width: 100%;
   max-height: 460px;
@@ -1358,6 +1423,9 @@ dialog::backdrop {
   box-shadow: 0 10px 25px rgba(0, 0, 0, 0.4);
   font-size: 0.86rem;
   font-weight: 500;
+  cursor: pointer;
+  max-width: min(92vw, 560px);
+  text-align: center;
 }
 
 .checkbox-field {

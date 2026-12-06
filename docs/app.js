@@ -4,6 +4,7 @@
 
 const CFG_STORAGE_KEY = 'ai_painting_studio_cfg_v1';
 const DATA_CACHE_KEY = 'ai_painting_studio_data_v1';
+const DATA_UPDATED_SIGNAL_KEY = 'ai_painting_studio_data_updated_at_v1';
 const BASKET_STORAGE_KEY = 'ai_painting_studio_basket_v1';
 const THEME_STORAGE_KEY = 'ai_painting_studio_theme_v1';
 const AUTO_SYNC_CHECK_KEY = 'ai_painting_studio_last_auto_check_v1';
@@ -16,6 +17,15 @@ const CATEGORY_LABELS = {
   texture: '質感技法',
   aspectRatio: '畫幅比例',
   custom: '自訂靈感'
+};
+
+const GLOSSARY_CAT_TO_KEY = {
+  '畫風媒材': 'style',
+  '光影氛圍': 'lighting',
+  '構圖鏡頭': 'composition',
+  '色彩情緒': 'palette',
+  '質感技法': 'texture',
+  '進階渲染': 'texture'
 };
 
 const state = {
@@ -45,7 +55,9 @@ const state = {
   glossarySearch: '',
   glossaryLimit: 36,
   activeTab: 'gallery',
-  randomSeedMap: new Map()
+  randomSeedMap: new Map(),
+  currentModalDocId: null,
+  lastMatchedKey: ''
 };
 
 // ==========================================================================
@@ -64,15 +76,33 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
+function safeStorageSet(key, val) {
+  try {
+    localStorage.setItem(key, val);
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+function debounce(fn, wait = 150) {
+  let timer = null;
+  return (...args) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn(...args), wait);
+  };
+}
+
 let toastTimer = null;
 function showToast(msg) {
   const el = $('toast');
-  el.textContent = msg;
+  const text = String(msg || '');
+  el.textContent = text;
   el.hidden = false;
   clearTimeout(toastTimer);
+  const duration = Math.min(5200, Math.max(2400, text.length * 75));
   toastTimer = setTimeout(() => {
     el.hidden = true;
-  }, 2400);
+  }, duration);
 }
 
 async function copyText(text, okMsg = '已複製到剪貼簿') {
@@ -127,11 +157,14 @@ class ThumbCache {
         resolve(null);
         return;
       }
-      const req = indexedDB.open('CloudStudioThumbs', 1);
+      const req = indexedDB.open('CloudStudioThumbs', 2);
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains('thumbs')) {
           db.createObjectStore('thumbs');
+        }
+        if (!db.objectStoreNames.contains('kv')) {
+          db.createObjectStore('kv');
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -161,6 +194,39 @@ class ThumbCache {
     if (!db) return;
     const tx = db.transaction('thumbs', 'readwrite');
     tx.objectStore('thumbs').put(dataUrl, key);
+  }
+
+  async getMeta(key) {
+    const db = await this.open();
+    if (!db || !db.objectStoreNames.contains('kv')) return null;
+    return new Promise((resolve) => {
+      const tx = db.transaction('kv', 'readonly');
+      const req = tx.objectStore('kv').get(key);
+      req.onsuccess = () => resolve(req.result ?? null);
+      req.onerror = () => resolve(null);
+    });
+  }
+
+  async setMeta(key, val) {
+    const db = await this.open();
+    if (!db || !db.objectStoreNames.contains('kv')) return;
+    await new Promise((resolve) => {
+      const tx = db.transaction('kv', 'readwrite');
+      tx.objectStore('kv').put(val, key);
+      tx.oncomplete = resolve;
+      tx.onerror = resolve;
+    });
+  }
+
+  async deleteMeta(key) {
+    const db = await this.open();
+    if (!db || !db.objectStoreNames.contains('kv')) return;
+    await new Promise((resolve) => {
+      const tx = db.transaction('kv', 'readwrite');
+      tx.objectStore('kv').delete(key);
+      tx.oncomplete = resolve;
+      tx.onerror = resolve;
+    });
   }
 
   async clear() {
@@ -229,7 +295,10 @@ class ThumbLoader {
       }
     } catch {
       const ph = img.parentElement?.querySelector('.img-placeholder');
-      if (ph) ph.textContent = '縮圖載入失敗';
+      if (ph) {
+        ph.hidden = false;
+        ph.textContent = '縮圖載入失敗';
+      }
     }
   }
 
@@ -237,7 +306,10 @@ class ThumbLoader {
     img.src = dataUrl;
     img.dataset.loaded = '1';
     const ph = img.parentElement?.querySelector('.img-placeholder');
-    if (ph) ph.remove();
+    if (ph) {
+      if (ph.id === 'zoomPlaceholder') ph.hidden = true;
+      else ph.remove();
+    }
   }
 
   enqueueFetch(fileId, sz, cacheKey) {
@@ -290,15 +362,16 @@ const thumbLoader = new ThumbLoader(thumbCache);
 // ==========================================================================
 function setupDialogLightDismiss(dialog) {
   if (!dialog || 'closedBy' in HTMLDialogElement.prototype) return;
-  dialog.addEventListener('click', (event) => {
-    if (event.target !== dialog) return;
-    const rect = dialog.getBoundingClientRect();
-    const inside =
-      rect.top <= event.clientY &&
-      event.clientY <= rect.top + rect.height &&
-      rect.left <= event.clientX &&
-      event.clientX <= rect.left + rect.width;
-    if (!inside) {
+  const outside = (e) => {
+    const r = dialog.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  let pressedOutside = false;
+  dialog.addEventListener('pointerdown', (e) => {
+    pressedOutside = outside(e);
+  });
+  dialog.addEventListener('pointerup', (e) => {
+    if (pressedOutside && outside(e)) {
       dialog.close();
     }
   });
@@ -342,18 +415,18 @@ function loadSavedConfig() {
 }
 
 function saveConfig() {
-  localStorage.setItem(CFG_STORAGE_KEY, JSON.stringify(state.cfg));
+  safeStorageSet(CFG_STORAGE_KEY, JSON.stringify(state.cfg));
 }
 
 function saveBasket() {
-  localStorage.setItem(BASKET_STORAGE_KEY, JSON.stringify(state.basket));
+  safeStorageSet(BASKET_STORAGE_KEY, JSON.stringify(state.basket));
   updateBasketUI();
 }
 
 function applyTheme(theme) {
   const t = theme === 'ricepaper' ? 'ricepaper' : 'obsidian';
   document.body.dataset.theme = t;
-  localStorage.setItem(THEME_STORAGE_KEY, t);
+  safeStorageSet(THEME_STORAGE_KEY, t);
   $('themeToggleBtn').textContent = t === 'obsidian' ? '☀️' : '🌙';
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) {
@@ -361,10 +434,41 @@ function applyTheme(theme) {
   }
 }
 
+async function saveCachedPayload(payload) {
+  await thumbCache.setMeta(DATA_CACHE_KEY, payload);
+  try {
+    localStorage.removeItem(DATA_CACHE_KEY);
+  } catch {
+    // ignore
+  }
+  safeStorageSet(DATA_UPDATED_SIGNAL_KEY, String(Date.now()));
+}
+
+async function loadCachedPayload() {
+  const idbVal = await thumbCache.getMeta(DATA_CACHE_KEY);
+  if (idbVal && Array.isArray(idbVal.works)) {
+    return idbVal;
+  }
+  const legacyRaw = localStorage.getItem(DATA_CACHE_KEY);
+  if (legacyRaw) {
+    try {
+      const parsed = JSON.parse(legacyRaw);
+      if (parsed && Array.isArray(parsed.works)) {
+        await saveCachedPayload(parsed);
+        return parsed;
+      }
+    } catch {
+      // ignore corrupted legacy cache
+    }
+  }
+  return null;
+}
+
 function hydrateDataPayload(payload) {
   state.mode = payload.mode || 'private';
   state.config = payload.config || {};
   state.glossary = Array.isArray(payload.glossary) ? payload.glossary : [];
+  state.lastMatchedKey = '';
   state.worksById.clear();
 
   state.works = (payload.works || []).map((w) => {
@@ -451,7 +555,7 @@ async function runCloudSync({ silent = false } = {}) {
       if (!data.remaining || data.remaining <= 0) break;
     }
 
-    localStorage.setItem(AUTO_SYNC_CHECK_KEY, String(Date.now()));
+    safeStorageSet(AUTO_SYNC_CHECK_KEY, String(Date.now()));
     await fetchLiveFromGas(false);
 
     if (totalProcessed > 0) {
@@ -491,7 +595,7 @@ async function fetchLiveFromGas(showFeedback = false) {
   if (!payload.ok) {
     throw new Error(payload.error || '無法載入畫坊資料');
   }
-  localStorage.setItem(DATA_CACHE_KEY, JSON.stringify(payload));
+  await saveCachedPayload(payload);
   hydrateDataPayload(payload);
   if (showFeedback) {
     showToast(`已同步最新資料（${payload.total} 件作品）`);
@@ -503,18 +607,18 @@ async function enterStudio() {
   $('unlockView').hidden = true;
   $('studioApp').hidden = false;
 
-  const cachedRaw = localStorage.getItem(DATA_CACHE_KEY);
-  if (cachedRaw) {
-    try {
-      hydrateDataPayload(JSON.parse(cachedRaw));
+  try {
+    const cached = await loadCachedPayload();
+    if (cached) {
+      hydrateDataPayload(cached);
       // Background refresh without blocking UI, then check Monday auto-sync
       fetchLiveFromGas(false)
         .then(() => maybeAutoWeeklySync())
         .catch(() => {});
       return;
-    } catch {
-      // ignore corrupted cache
     }
+  } catch {
+    // ignore corrupted cache
   }
 
   try {
@@ -745,9 +849,67 @@ function renderPromptDiffHtml(origText, modText) {
   return { origHtml, modHtml };
 }
 
+function getModalNavList() {
+  if (state.filteredWorks.some((w) => w.docId === state.currentModalDocId)) {
+    return state.filteredWorks;
+  }
+  return state.works;
+}
+
+function updateModalNavState() {
+  const prevBtn = $('workModalPrevBtn');
+  const nextBtn = $('workModalNextBtn');
+  const posEl = $('workModalPos');
+  if (!prevBtn || !nextBtn || !posEl) return;
+
+  const list = getModalNavList();
+  const idx = list.findIndex((w) => w.docId === state.currentModalDocId);
+  if (idx === -1) {
+    prevBtn.disabled = true;
+    nextBtn.disabled = true;
+    posEl.textContent = '';
+    return;
+  }
+  prevBtn.disabled = idx <= 0;
+  nextBtn.disabled = idx >= list.length - 1;
+  posEl.textContent = `${idx + 1} / ${list.length}`;
+}
+
+function navigateWorkModal(delta) {
+  const list = getModalNavList();
+  const idx = list.findIndex((w) => w.docId === state.currentModalDocId);
+  if (idx === -1) return;
+  const target = list[idx + delta];
+  if (target) {
+    openWorkModal(target.docId);
+  }
+}
+
+function openImageZoom(fileId, title) {
+  if (!fileId) return;
+  const dialog = $('imageZoomModal');
+  const img = $('zoomImg');
+  const ph = $('zoomPlaceholder');
+  $('zoomModalTitle').textContent = title || '高畫質鑑賞';
+  if (ph) {
+    ph.textContent = '載入高畫質原圖中...';
+    ph.hidden = false;
+  }
+  img.removeAttribute('src');
+  img.alt = title || '高畫質原圖';
+  img.dataset.loaded = '0';
+  img.dataset.thumbId = fileId;
+  img.dataset.thumbSz = '1600';
+  if (!dialog.open) {
+    dialog.showModal();
+  }
+  thumbLoader.loadImmediate(img);
+}
+
 function openWorkModal(docId) {
   const w = state.worksById.get(docId);
   if (!w) return;
+  state.currentModalDocId = docId;
 
   const win = winnerLabel(w.winnerModel);
   $('workModalTitle').textContent = `#${String(w.numVal >= 0 ? w.numVal : w.fileName).padStart(4, '0')} ${w.title}`;
@@ -766,7 +928,7 @@ function openWorkModal(docId) {
           <span>✨ Gemini (Nano Banana)</span>
           ${isWin ? '<span class="badge badge-gemini">美術館入選</span>' : ''}
         </div>
-        <div class="pk-img-wrap">
+        <div class="pk-img-wrap is-zoomable" data-zoom-img="${escapeHtml(w.geminiImgId)}" data-zoom-title="${escapeHtml(w.title)} · Gemini">
           <div class="img-placeholder">載入高畫質圖...</div>
           <img alt="Gemini 生成圖" data-thumb-id="${escapeHtml(w.geminiImgId)}" data-thumb-sz="900" />
         </div>
@@ -781,7 +943,7 @@ function openWorkModal(docId) {
           <span>🎨 ChatGPT Image</span>
           ${isWin ? '<span class="badge badge-chatgpt">美術館入選</span>' : ''}
         </div>
-        <div class="pk-img-wrap">
+        <div class="pk-img-wrap is-zoomable" data-zoom-img="${escapeHtml(w.chatgptImgId)}" data-zoom-title="${escapeHtml(w.title)} · ChatGPT">
           <div class="img-placeholder">載入高畫質圖...</div>
           <img alt="ChatGPT 生成圖" data-thumb-id="${escapeHtml(w.chatgptImgId)}" data-thumb-sz="900" />
         </div>
@@ -877,7 +1039,13 @@ function openWorkModal(docId) {
     saveBasket();
     $('workModal').close();
     switchTab('copilot');
-    $('copilotIdea').value = `參考《${w.title}》的氛圍與視覺手法，重新發想一張新主題：`;
+    const existingIdea = $('copilotIdea').value.trim();
+    const refSnippet = `參考《${w.title}》的氛圍與視覺手法，重新發想一張新主題：`;
+    if (!existingIdea) {
+      $('copilotIdea').value = refSnippet;
+    } else if (!existingIdea.includes(w.title)) {
+      $('copilotIdea').value = `${existingIdea}\n（融合參考：《${w.title}》的氛圍與視覺手法）`;
+    }
     renderCopilot();
     showToast(`已將《${w.title}》積木帶入創作副駕`);
   });
@@ -894,8 +1062,18 @@ function openWorkModal(docId) {
     btn.textContent = `${active ? '✓' : '＋'} [${CATEGORY_LABELS[block.category] || block.category}] ${block.label}`;
   });
 
+  for (const wrap of $('workModalBody').querySelectorAll('[data-zoom-img]')) {
+    wrap.addEventListener('click', () => {
+      openImageZoom(wrap.dataset.zoomImg, wrap.dataset.zoomTitle);
+    });
+  }
+
+  updateModalNavState();
   const dialog = $('workModal');
-  dialog.showModal();
+  if (!dialog.open) {
+    dialog.showModal();
+  }
+  dialog.scrollTop = 0;
   for (const img of dialog.querySelectorAll('img[data-thumb-id]')) {
     thumbLoader.loadImmediate(img);
   }
@@ -923,6 +1101,13 @@ function updateBasketUI() {
     const active = isInBasket(btn.dataset.blockLabel);
     btn.classList.toggle('in-basket', active);
     btn.textContent = `${active ? '✓' : '＋'} ${btn.dataset.blockLabel}`;
+  }
+
+  // Sync glossary visible chip highlights
+  for (const btn of $('glossaryList').querySelectorAll('[data-glossary-basket]')) {
+    const active = isInBasket(btn.dataset.glossaryBasket);
+    btn.classList.toggle('in-basket', active);
+    btn.textContent = active ? '✓ 已在混搭籃' : '＋ 加入混搭籃';
   }
 
   renderCopilot();
@@ -1028,24 +1213,28 @@ function renderCopilot() {
   `;
 
   const listEl = $('copilotMatchedWorks');
-  listEl.innerHTML = matched
-    .map((w) => {
-      const imgId = w.winnerModel === 'chatgpt' && w.chatgptImgId ? w.chatgptImgId : (w.geminiImgId || w.chatgptImgId);
-      return `
-        <div class="matched-work-item" data-open-work="${escapeHtml(w.docId)}">
-          <div class="matched-thumb">
-            <div class="img-placeholder">...</div>
-            <img alt="" data-thumb-id="${escapeHtml(imgId)}" data-thumb-sz="500" />
+  const matchedKey = matched.map((w) => w.docId).join(',');
+  if (matchedKey !== state.lastMatchedKey) {
+    state.lastMatchedKey = matchedKey;
+    listEl.innerHTML = matched
+      .map((w) => {
+        const imgId = w.winnerModel === 'chatgpt' && w.chatgptImgId ? w.chatgptImgId : (w.geminiImgId || w.chatgptImgId);
+        return `
+          <div class="matched-work-item" data-open-work="${escapeHtml(w.docId)}">
+            <div class="matched-thumb">
+              <div class="img-placeholder">...</div>
+              <img alt="" data-thumb-id="${escapeHtml(imgId)}" data-thumb-sz="500" />
+            </div>
+            <div class="matched-info">
+              <strong>#${String(w.numVal >= 0 ? w.numVal : w.fileName).padStart(4, '0')} ${escapeHtml(w.title)}</strong>
+              <p>${escapeHtml(w.modifiedPrompt || w.originalPrompt || '')}</p>
+            </div>
           </div>
-          <div class="matched-info">
-            <strong>#${String(w.numVal >= 0 ? w.numVal : w.fileName).padStart(4, '0')} ${escapeHtml(w.title)}</strong>
-            <p>${escapeHtml(w.modifiedPrompt || w.originalPrompt || '')}</p>
-          </div>
-        </div>
-      `;
-    })
-    .join('');
-  thumbLoader.observeAll(listEl);
+        `;
+      })
+      .join('');
+    thumbLoader.observeAll(listEl);
+  }
 
   const basketLines = state.basket.length
     ? state.basket.map((b) => `- [${CATEGORY_LABELS[b.category] || '元素'}] ${b.label}${b.enTerm ? ` (${b.enTerm})` : ''}：參考語句「${b.snippet}」`).join('\n')
@@ -1165,9 +1354,14 @@ function renderLearningStudio() {
   const h2h = countWinners(dualImgWorks);
   const pct = (v, n) => `${((v / n) * 100).toFixed(1)}%`;
 
+  const srcWorksCountEl = $('glossarySourceWorksCount');
+  if (srcWorksCountEl) {
+    srcWorksCountEl.textContent = String(total);
+  }
+
   $('modelWinBars').innerHTML = `
     <div class="win-bar-group">
-      <div class="win-bar-title"><strong>全庫 188 件入選分佈</strong><span>G:${allW.g} / 雙:${allW.b} / C:${allW.c} / 其他:${allW.o}</span></div>
+      <div class="win-bar-title"><strong>全庫 ${total} 件入選分佈</strong><span>G:${allW.g} / 雙:${allW.b} / C:${allW.c} / 其他:${allW.o}</span></div>
       <div class="win-bar-track">
         <div class="seg-gemini" style="width:${pct(allW.g, allW.n)}"></div>
         <div class="seg-both" style="width:${pct(allW.b, allW.n)}"></div>
@@ -1274,6 +1468,8 @@ function renderGlossaryList() {
   const frag = document.createDocumentFragment();
   for (const g of slice) {
     const docIds = safeJsonParse(g.exampleDocIdsJson, []);
+    const inB = isInBasket(g.termZh);
+    const catKey = GLOSSARY_CAT_TO_KEY[g.category] || 'custom';
     const card = document.createElement('article');
     card.className = 'glossary-card';
     card.innerHTML = `
@@ -1286,8 +1482,8 @@ function renderGlossaryList() {
       </div>
       <p class="glossary-expl">${escapeHtml(g.explanation)}</p>
       <div class="btn-row-inline" style="margin-top:auto;">
-        <button type="button" class="btn btn-chip" data-glossary-basket="${escapeHtml(g.termZh)}" data-glossary-en="${escapeHtml(g.termEn || '')}">＋ 加入混搭籃</button>
-        <button type="button" class="btn-link" data-expand-examples="${escapeHtml(g.termKey)}">查看實例畫作 (${docIds.length}) ▾</button>
+        <button type="button" class="btn btn-chip${inB ? ' in-basket' : ''}" data-glossary-basket="${escapeHtml(g.termZh)}" data-glossary-en="${escapeHtml(g.termEn || '')}" data-glossary-cat="${escapeHtml(catKey)}">${inB ? '✓ 已在混搭籃' : '＋ 加入混搭籃'}</button>
+        <button type="button" class="btn-link" data-expand-examples="${escapeHtml(g.termKey)}" data-ex-count="${docIds.length}" aria-expanded="false">查看實例畫作 (${docIds.length}) ▾</button>
       </div>
       <div class="glossary-examples" id="gex_${escapeHtml(g.termKey)}" hidden></div>
     `;
@@ -1305,7 +1501,9 @@ function renderGlossaryList() {
 function switchTab(tabName) {
   state.activeTab = tabName;
   for (const btn of document.querySelectorAll('.nav-tab')) {
-    btn.classList.toggle('is-active', btn.dataset.tab === tabName);
+    const active = btn.dataset.tab === tabName;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', String(active));
   }
   $('tabGallery').hidden = tabName !== 'gallery';
   $('tabCopilot').hidden = tabName !== 'copilot';
@@ -1314,8 +1512,31 @@ function switchTab(tabName) {
 
 function wireEvents() {
   setupDialogLightDismiss($('workModal'));
+  setupDialogLightDismiss($('imageZoomModal'));
   setupDialogLightDismiss($('basketModal'));
   setupDialogLightDismiss($('settingsModal'));
+
+  $('workModalPrevBtn')?.addEventListener('click', () => navigateWorkModal(-1));
+  $('workModalNextBtn')?.addEventListener('click', () => navigateWorkModal(1));
+  document.addEventListener('keydown', (e) => {
+    const workDialog = $('workModal');
+    const zoomDialog = $('imageZoomModal');
+    if (!workDialog?.open || zoomDialog?.open) return;
+    const tag = e.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      navigateWorkModal(-1);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      navigateWorkModal(1);
+    }
+  });
+
+  $('toast').addEventListener('click', () => {
+    clearTimeout(toastTimer);
+    $('toast').hidden = true;
+  });
 
   for (const closeBtn of document.querySelectorAll('[data-close-dialog]')) {
     closeBtn.addEventListener('click', () => {
@@ -1337,6 +1558,8 @@ function wireEvents() {
       await fetchLiveFromGas(true);
       $('unlockView').hidden = true;
       $('studioApp').hidden = false;
+      maybeAutoWeeklySync();
+      consumePendingExtensionIdea();
     } catch (err) {
       $('unlockError').textContent = `解鎖失敗：${err.message}`;
       $('unlockError').hidden = false;
@@ -1397,16 +1620,21 @@ function wireEvents() {
     await thumbCache.clear();
     showToast('已清除本機縮圖快取');
   });
-  $('logoutBtn').addEventListener('click', () => {
+  $('logoutBtn').addEventListener('click', async () => {
     localStorage.removeItem(CFG_STORAGE_KEY);
     localStorage.removeItem(DATA_CACHE_KEY);
+    localStorage.removeItem(DATA_UPDATED_SIGNAL_KEY);
+    await thumbCache.deleteMeta(DATA_CACHE_KEY);
     location.reload();
   });
 
   // Gallery filters
-  $('gallerySearch').addEventListener('input', (e) => {
-    state.filters.search = e.target.value;
+  const debouncedGallerySearch = debounce((val) => {
+    state.filters.search = val;
     applyGalleryFilters();
+  }, 150);
+  $('gallerySearch').addEventListener('input', (e) => {
+    debouncedGallerySearch(e.target.value);
   });
   $('galleryBlockCategory').addEventListener('change', (e) => {
     state.filters.blockCategory = e.target.value;
@@ -1488,7 +1716,8 @@ function wireEvents() {
   });
 
   // Copilot events
-  $('copilotIdea').addEventListener('input', renderCopilot);
+  const debouncedCopilotRender = debounce(renderCopilot, 180);
+  $('copilotIdea').addEventListener('input', debouncedCopilotRender);
   $('copilotTargetModel').addEventListener('change', renderCopilot);
   $('copilotAspect').addEventListener('change', renderCopilot);
   document.querySelector('.quick-ideas').addEventListener('click', (e) => {
@@ -1535,6 +1764,12 @@ function wireEvents() {
     }
     $('customBlockInput').value = '';
   });
+  $('customBlockInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      $('addCustomBlockBtn').click();
+    }
+  });
   $('copilotMatchedWorks').addEventListener('click', (e) => {
     const item = e.target.closest('[data-open-work]');
     if (item) openWorkModal(item.dataset.openWork);
@@ -1559,10 +1794,13 @@ function wireEvents() {
     applyGalleryFilters();
     switchTab('gallery');
   });
-  $('glossarySearch').addEventListener('input', (e) => {
-    state.glossarySearch = e.target.value;
+  const debouncedGlossarySearch = debounce((val) => {
+    state.glossarySearch = val;
     state.glossaryLimit = 36;
     renderGlossaryList();
+  }, 150);
+  $('glossarySearch').addEventListener('input', (e) => {
+    debouncedGlossarySearch(e.target.value);
   });
   $('glossaryCatChips').addEventListener('click', (e) => {
     const btn = e.target.closest('.filter-chip');
@@ -1582,7 +1820,7 @@ function wireEvents() {
     const addBtn = e.target.closest('[data-glossary-basket]');
     if (addBtn) {
       toggleBasketBlock({
-        category: 'custom',
+        category: addBtn.dataset.glossaryCat || 'custom',
         label: addBtn.dataset.glossaryBasket,
         enTerm: addBtn.dataset.glossaryEn || '',
         snippet: addBtn.dataset.glossaryBasket
@@ -1595,8 +1833,11 @@ function wireEvents() {
       const key = expBtn.dataset.expandExamples;
       const box = $(`gex_${key}`);
       if (!box) return;
+      const count = expBtn.dataset.exCount || '0';
       if (!box.hidden) {
         box.hidden = true;
+        expBtn.textContent = `查看實例畫作 (${count}) ▾`;
+        expBtn.setAttribute('aria-expanded', 'false');
         return;
       }
       const entry = state.glossary.find((g) => g.termKey === key);
@@ -1618,6 +1859,8 @@ function wireEvents() {
         })
         .join('');
       box.hidden = false;
+      expBtn.textContent = `收合實例畫作 (${count}) ▴`;
+      expBtn.setAttribute('aria-expanded', 'true');
       thumbLoader.observeAll(box);
       return;
     }
@@ -1625,6 +1868,34 @@ function wireEvents() {
     const openEx = e.target.closest('[data-open-work]');
     if (openEx) {
       openWorkModal(openEx.dataset.openWork);
+    }
+  });
+
+  // Cross-tab / Side-panel <-> Full-page live state sync
+  window.addEventListener('storage', async (e) => {
+    if (e.key === THEME_STORAGE_KEY && e.newValue) {
+      applyTheme(e.newValue);
+    } else if (e.key === BASKET_STORAGE_KEY) {
+      try {
+        state.basket = JSON.parse(e.newValue || '[]');
+      } catch {
+        state.basket = [];
+      }
+      updateBasketUI();
+    } else if (e.key === CFG_STORAGE_KEY && e.newValue) {
+      try {
+        state.cfg = { ...state.cfg, ...JSON.parse(e.newValue) };
+        renderCopilot();
+      } catch {
+        // ignore
+      }
+    } else if (e.key === DATA_UPDATED_SIGNAL_KEY && e.newValue) {
+      try {
+        const latest = await loadCachedPayload();
+        if (latest) hydrateDataPayload(latest);
+      } catch {
+        // ignore
+      }
     }
   });
 }

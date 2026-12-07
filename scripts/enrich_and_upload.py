@@ -210,6 +210,34 @@ def extract_snippet(clauses, pattern, fallback_label):
     return fallback_label
 
 
+def extract_aspect_ratio_from_text(text):
+    normalized = str(text or "").replace("：", ":")
+    if not normalized.strip():
+        return None
+
+    ar_match = re.search(
+        r"(?:--?ar[\s:]*|\bar[\s:]+|長[寛寬]比(?:為|設定為)?\s*|畫幅(?:比例)?(?:為|設定為)?\s*|構圖\s*)(\d+\s*:\s*\d+)",
+        normalized,
+        re.IGNORECASE,
+    )
+    if not ar_match:
+        ar_match = re.search(
+            r"(?:^|[^\d])(\d+\s*:\s*\d+)\s*(?:直式|橫式|直幅|橫幅|方形|正方形|超寬|寬幅|電影)?(?:構圖|畫幅|比例)",
+            normalized,
+        )
+    if not ar_match:
+        ar_match = re.search(
+            r"(?:^|[^\d])(1:1|2:3|3:2|3:4|4:3|4:5|5:4|9:16|16:9|21:9|16:10|10:16|1:2|2:1)(?!\d)",
+            normalized,
+        )
+    if ar_match:
+        ar = re.sub(r"\s+", "", ar_match.group(1))
+        return {"ar": ar, "snippet": f"--ar {ar}"}
+    if re.search(r"正方形", normalized):
+        return {"ar": "1:1", "snippet": "1:1 正方形構圖"}
+    return None
+
+
 def extract_blocks(work):
     mod = str(work.get("modifiedPrompt") or "")
     orig = str(work.get("originalPrompt") or "")
@@ -232,24 +260,19 @@ def extract_blocks(work):
                 "snippet": snippet,
             })
 
-    # Aspect ratio block
-    ar_match = re.search(r"(?:--ar\s*|長[寛寬]比(?:為|設定為)?\s*|構圖\s*)(\d+\s*:\s*\d+)", mod + "\n" + why)
-    if not ar_match:
-        ar_match = re.search(r"\b(1:1|2:3|3:2|3:4|4:3|4:5|5:4|9:16|16:9)\b", mod + "\n" + orig + "\n" + why)
-    if ar_match:
-        ar = re.sub(r"\s+", "", ar_match.group(1))
+    # Aspect ratio block (strict priority: modifiedPrompt -> originalPrompt -> whyAnalysis)
+    ar_result = None
+    for source_text in (mod, orig, why):
+        ar_result = extract_aspect_ratio_from_text(source_text)
+        if ar_result:
+            break
+    if ar_result:
+        ar = ar_result["ar"]
         blocks.append({
             "category": "aspectRatio",
             "label": f"畫幅 {ar}",
             "enTerm": f"--ar {ar}",
-            "snippet": f"--ar {ar}",
-        })
-    elif re.search(r"正方形", mod + "\n" + why):
-        blocks.append({
-            "category": "aspectRatio",
-            "label": "畫幅 1:1",
-            "enTerm": "--ar 1:1",
-            "snippet": "1:1 正方形構圖",
+            "snippet": ar_result["snippet"],
         })
 
     return blocks

@@ -1166,6 +1166,27 @@ function splitClauses_(text) {
     .filter(function (p) { return Boolean(p); });
 }
 
+function extractAspectRatioFromText_(text) {
+  var normalized = String(text || '').replace(/：/g, ':');
+  if (!normalized.trim()) return null;
+
+  var arMatch = normalized.match(/(?:--?ar[\s:]*|\bar[\s:]+|長[寛寬]比(?:為|設定為)?\s*|畫幅(?:比例)?(?:為|設定為)?\s*|構圖\s*)(\d+\s*:\s*\d+)/i);
+  if (!arMatch) {
+    arMatch = normalized.match(/(?:^|[^\d])(\d+\s*:\s*\d+)\s*(?:直式|橫式|直幅|橫幅|方形|正方形|超寬|寬幅|電影)?(?:構圖|畫幅|比例)/);
+  }
+  if (!arMatch) {
+    arMatch = normalized.match(/(?:^|[^\d])(1:1|2:3|3:2|3:4|4:3|4:5|5:4|9:16|16:9|21:9|16:10|10:16|1:2|2:1)(?!\d)/);
+  }
+  if (arMatch) {
+    var ar = arMatch[1].replace(/\s+/g, '');
+    return { ar: ar, snippet: '--ar ' + ar };
+  }
+  if (/正方形/.test(normalized)) {
+    return { ar: '1:1', snippet: '1:1 正方形構圖' };
+  }
+  return null;
+}
+
 function extractBlocks_(work) {
   var mod = String(work.modifiedPrompt || '');
   var orig = String(work.originalPrompt || '');
@@ -1195,16 +1216,14 @@ function extractBlocks_(work) {
     }
   }
 
-  var arSource = mod + '\n' + orig + '\n' + why;
-  var arMatch = arSource.match(/(?:--ar\s*|長[寛寬]比(?:為|設定為)?\s*|構圖\s*)(\d+\s*:\s*\d+)/);
-  if (!arMatch) {
-    arMatch = arSource.match(/\b(1:1|2:3|3:2|3:4|4:3|4:5|5:4|9:16|16:9)\b/);
+  var arSources = [mod, orig, why];
+  var arResult = null;
+  for (var sIdx = 0; sIdx < arSources.length; sIdx++) {
+    arResult = extractAspectRatioFromText_(arSources[sIdx]);
+    if (arResult) break;
   }
-  if (arMatch) {
-    var ar = arMatch[1].replace(/\s+/g, '');
-    blocks.push({ category: 'aspectRatio', label: '畫幅 ' + ar, enTerm: '--ar ' + ar, snippet: '--ar ' + ar });
-  } else if (/正方形/.test(mod + '\n' + why)) {
-    blocks.push({ category: 'aspectRatio', label: '畫幅 1:1', enTerm: '--ar 1:1', snippet: '1:1 正方形構圖' });
+  if (arResult) {
+    blocks.push({ category: 'aspectRatio', label: '畫幅 ' + arResult.ar, enTerm: '--ar ' + arResult.ar, snippet: arResult.snippet });
   }
 
   return blocks;
@@ -1442,10 +1461,11 @@ function buildGlossary_(works) {
   return rows;
 }
 
-function runCloudIncrementalSync_(maxNewPerCall) {
+function runCloudIncrementalSync_(maxNewPerCall, reanalyze) {
   var limit = parseInt(maxNewPerCall, 10) || 10;
   if (limit < 1) limit = 1;
   if (limit > 25) limit = 25;
+  var forceReanalyze = Boolean(reanalyze);
 
   var sheets = ensureSheets_();
   var worksSheet = sheets.worksSheet;
@@ -1576,7 +1596,7 @@ function runCloudIncrementalSync_(maxNewPerCall) {
           rowArr[19] = wObj.islandLikes;
         }
 
-        if (touchedIds[wDocId] || !rowArr[22] || !rowArr[23]) {
+        if (forceReanalyze || touchedIds[wDocId] || !rowArr[22] || !rowArr[23]) {
           var blocks = extractBlocks_(wObj);
           var diffNote = computeDiffNote_(wObj, blocks);
           var keywords = blocks.slice(0, 6).map(function (b) { return b.label; });
@@ -1701,7 +1721,8 @@ function doGet(e) {
 
     if (action === 'syncNew') {
       var syncLimit = parseInt((e.parameter && e.parameter.limit) || '10', 10) || 10;
-      return jsonResponse_(runCloudIncrementalSync_(syncLimit));
+      var reanalyze = String((e.parameter && e.parameter.reanalyze) || '0') === '1';
+      return jsonResponse_(runCloudIncrementalSync_(syncLimit, reanalyze));
     }
 
     if (action === 'getAllWorks') {

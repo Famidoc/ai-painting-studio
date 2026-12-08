@@ -934,6 +934,7 @@ function saveEnrichmentBatch_(items) {
   }
 
   sheet.getRange(2, 1, allRows.length, WORKS_HEADERS.length).setValues(allRows);
+  clearPublicLearningCache_();
   return { ok: true, updated: updated, missing: missing };
 }
 
@@ -945,6 +946,7 @@ function saveGlossary_(items) {
     sheet.getRange(2, 1, lastRow - 1, GLOSSARY_HEADERS.length).clearContent();
   }
   if (!items || items.length === 0) {
+    clearPublicLearningCache_();
     return { ok: true, saved: 0 };
   }
   var rows = items.map(function (it) {
@@ -959,7 +961,217 @@ function saveGlossary_(items) {
     ];
   });
   sheet.getRange(2, 1, rows.length, GLOSSARY_HEADERS.length).setValues(rows);
+  clearPublicLearningCache_();
   return { ok: true, saved: rows.length };
+}
+
+// ==========================================================================
+// 公開唯讀脫敏資料庫端點（供「雲巔咒語學院」PWA 使用，絕不外洩私人原稿與密鑰）
+// ==========================================================================
+
+var PUBLIC_LEARNING_CACHE_PREFIX = 'PUBLIC_LEARNING_DB_V1_';
+var PUBLIC_LEARNING_CACHE_TTL = 600;
+var PUBLIC_LEARNING_CHUNK_SIZE = 75000;
+
+function clearPublicLearningCache_() {
+  try {
+    var cache = CacheService.getScriptCache();
+    var metaRaw = cache.get(PUBLIC_LEARNING_CACHE_PREFIX + 'META');
+    var keys = [PUBLIC_LEARNING_CACHE_PREFIX + 'META'];
+    if (metaRaw) {
+      var meta = JSON.parse(metaRaw);
+      var n = Number(meta && meta.chunks) || 0;
+      for (var i = 0; i < n; i++) {
+        keys.push(PUBLIC_LEARNING_CACHE_PREFIX + i);
+      }
+    }
+    cache.removeAll(keys);
+  } catch (err) {
+    // Ignore cache cleanup errors
+  }
+}
+
+function safeJsonParseArray_(raw) {
+  if (!raw) return [];
+  if (Object.prototype.toString.call(raw) === '[object Array]') return raw;
+  try {
+    var parsed = JSON.parse(String(raw));
+    return Object.prototype.toString.call(parsed) === '[object Array]' ? parsed : [];
+  } catch (err) {
+    return [];
+  }
+}
+
+function getPublicLearningDbPayload_() {
+  var sheets = ensureSheets_();
+  var rawWorks = readSheetAsObjects_(sheets.worksSheet, WORKS_HEADERS);
+  var docIdToIslandId = {};
+  var works = [];
+
+  var overallRates = { total: 0, gemini: 0, chatgpt: 0, both: 0 };
+  var byStyleRates = {};
+
+  for (var i = 0; i < rawWorks.length; i++) {
+    var w = rawWorks[i];
+    var isGal = Boolean(w.isGallery === true || String(w.isGallery).toUpperCase() === 'TRUE');
+    var islandId = String(w.islandId || '').trim();
+    if (!isGal || !islandId) continue;
+
+    var rawDocId = String(w.docId || '').trim();
+    if (rawDocId) {
+      docIdToIslandId[rawDocId] = islandId;
+    }
+
+    var blocks = safeJsonParseArray_(w.aiBlocksJson).map(function (b) {
+      return {
+        category: String((b && b.category) || ''),
+        label: String((b && b.label) || ''),
+        enTerm: String((b && b.enTerm) || ''),
+        snippet: String((b && b.snippet) || '')
+      };
+    }).filter(function (b) {
+      return Boolean(b.label);
+    });
+
+    var workTerms = safeJsonParseArray_(w.glossaryJson).map(function (t) {
+      return {
+        termZh: String((t && t.termZh) || ''),
+        termEn: String((t && t.termEn) || ''),
+        explanation: String((t && t.explanation) || '')
+      };
+    }).filter(function (t) {
+      return Boolean(t.termZh || t.termEn);
+    });
+
+    var winner = String(w.winnerModel || '').trim().toLowerCase();
+    if (winner === 'gemini' || winner === 'chatgpt' || winner === 'both') {
+      overallRates.total++;
+      overallRates[winner]++;
+      for (var bi = 0; bi < blocks.length; bi++) {
+        if (blocks[bi].category !== 'style') continue;
+        var stLabel = blocks[bi].label;
+        if (!byStyleRates[stLabel]) {
+          byStyleRates[stLabel] = { total: 0, gemini: 0, chatgpt: 0, both: 0 };
+        }
+        byStyleRates[stLabel].total++;
+        byStyleRates[stLabel][winner]++;
+      }
+    }
+
+    works.push({
+      id: islandId,
+      num: (w.num !== '' && !isNaN(Number(w.num))) ? Number(w.num) : null,
+      title: String(w.title || '').trim(),
+      islandId: islandId,
+      modifiedPrompt: String(w.modifiedPrompt || '').trim(),
+      whyAnalysis: String(w.whyAnalysis || '').trim(),
+      docTags: String(w.docTags || '').trim(),
+      islandTags: String(w.islandTags || '').trim(),
+      winnerModel: winner || 'unknown',
+      blocks: blocks,
+      workTerms: workTerms,
+      updatedAt: String(w.updatedAt || '')
+    });
+  }
+
+  works.sort(function (a, b) {
+    var aValid = a.num !== null && !isNaN(a.num);
+    var bValid = b.num !== null && !isNaN(b.num);
+    if (aValid && bValid && a.num !== b.num) return b.num - a.num;
+    if (aValid !== bValid) return aValid ? -1 : 1;
+    return String(a.title).localeCompare(String(b.title));
+  });
+
+  var rawGlossary = readSheetAsObjects_(sheets.glossarySheet, GLOSSARY_HEADERS);
+  var glossary = [];
+  for (var g = 0; g < rawGlossary.length; g++) {
+    var item = rawGlossary[g];
+    var docIds = safeJsonParseArray_(item.exampleDocIdsJson);
+    var exampleIds = [];
+    var seenEx = {};
+    for (var d = 0; d < docIds.length; d++) {
+      var mapped = docIdToIslandId[String(docIds[d] || '').trim()];
+      if (mapped && !seenEx[mapped]) {
+        seenEx[mapped] = true;
+        exampleIds.push(mapped);
+      }
+    }
+    glossary.push({
+      termKey: String(item.termKey || '').trim(),
+      termZh: String(item.termZh || '').trim(),
+      termEn: String(item.termEn || '').trim(),
+      category: String(item.category || '').trim(),
+      explanation: String(item.explanation || '').trim(),
+      count: Number(item.count) || exampleIds.length || 0,
+      exampleIds: exampleIds
+    });
+  }
+
+  return {
+    ok: true,
+    schemaVersion: 1,
+    generatedAt: new Date().toISOString(),
+    stats: {
+      totalPublicWorks: works.length,
+      totalGlossaryTerms: glossary.length,
+      modelWinRates: {
+        overall: overallRates,
+        byStyle: byStyleRates
+      }
+    },
+    works: works,
+    glossary: glossary
+  };
+}
+
+function getPublicLearningDbCached_() {
+  var cache = CacheService.getScriptCache();
+  try {
+    var metaRaw = cache.get(PUBLIC_LEARNING_CACHE_PREFIX + 'META');
+    if (metaRaw) {
+      var meta = JSON.parse(metaRaw);
+      var n = Number(meta && meta.chunks) || 0;
+      if (n > 0) {
+        var keys = [];
+        for (var i = 0; i < n; i++) {
+          keys.push(PUBLIC_LEARNING_CACHE_PREFIX + i);
+        }
+        var partMap = cache.getAll(keys);
+        var parts = [];
+        var okAll = true;
+        for (var j = 0; j < n; j++) {
+          var chunk = partMap[PUBLIC_LEARNING_CACHE_PREFIX + j];
+          if (!chunk) {
+            okAll = false;
+            break;
+          }
+          parts.push(chunk);
+        }
+        if (okAll) {
+          return JSON.parse(parts.join(''));
+        }
+      }
+    }
+  } catch (err) {
+    // Fallback to fresh generation
+  }
+
+  var payload = getPublicLearningDbPayload_();
+  try {
+    var serialized = JSON.stringify(payload);
+    var totalLen = serialized.length;
+    var numChunks = Math.ceil(totalLen / PUBLIC_LEARNING_CACHE_SIZE);
+    var toPut = {};
+    for (var c = 0; c < numChunks; c++) {
+      var start = c * PUBLIC_LEARNING_CACHE_SIZE;
+      toPut[PUBLIC_LEARNING_CACHE_PREFIX + c] = serialized.substring(start, start + PUBLIC_LEARNING_CACHE_SIZE);
+    }
+    toPut[PUBLIC_LEARNING_CACHE_PREFIX + 'META'] = JSON.stringify({ chunks: numChunks, generatedAt: payload.generatedAt });
+    cache.putAll(toPut, PUBLIC_LEARNING_CACHE_TTL);
+  } catch (err2) {
+    // Ignore cache write limit errors and still return fresh payload
+  }
+  return payload;
 }
 
 // ==========================================================================
@@ -1621,6 +1833,7 @@ function runCloudIncrementalSync_(maxNewPerCall, reanalyze) {
     upsertConfigKey_(sheets.configSheet, 'LAST_ENRICHED_AT', nowIso);
     upsertConfigKey_(sheets.configSheet, 'TOTAL_WORKS', docs.length);
     upsertConfigKey_(sheets.configSheet, 'GLOSSARY_COUNT', glossaryCount);
+    clearPublicLearningCache_();
   }
 
   return {
@@ -1677,6 +1890,11 @@ function authorizeAndTest() {
 function doGet(e) {
   try {
     var action = (e && e.parameter && e.parameter.action) ? String(e.parameter.action) : 'ping';
+
+    if (action === 'getPublicLearningDb') {
+      return jsonResponse_(getPublicLearningDbCached_());
+    }
+
     var isAdminAction = (action === 'list' || action === 'syncBatch' || action === 'syncNew' || action === 'inspect');
 
     if (isAdminAction) {

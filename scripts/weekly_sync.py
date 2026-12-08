@@ -71,6 +71,13 @@ def main():
     for w in latest3:
         print(f"  - #{w.get('num')}《{w.get('title')}》| V={w.get('isGallery')} | winner={w.get('winnerModel')}")
 
+    academy_data_dir = r"D:\antigravity\ai-prompt-academy\data"
+    if os.path.isdir(academy_data_dir):
+        print("=== Step 3/3: 匯出「雲巔咒語學院」公開脫敏資料庫快照 ===")
+        run_step([sys.executable, "-u", os.path.join(SCRIPTS_DIR, "export_public_db.py")])
+    else:
+        print("提示：未偵測到 ai-prompt-academy\\data 目錄，略過公開快照匯出。")
+
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")

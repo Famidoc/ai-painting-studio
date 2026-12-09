@@ -113,7 +113,7 @@ def build_public_payload(raw_db):
                 "title": str(w.get("title") or "").strip(),
                 "islandId": island_id,
                 "modifiedPrompt": str(w.get("modifiedPrompt") or "").strip(),
-                "whyAnalysis": str(w.get("whyAnalysis") or "").strip(),
+                "whyAnalysis": str(w.get("publicWhyAnalysis") or w.get("whyAnalysis") or "").strip(),
                 "docTags": str(w.get("docTags") or "").strip(),
                 "islandTags": str(w.get("islandTags") or "").strip(),
                 "winnerModel": winner or "unknown",

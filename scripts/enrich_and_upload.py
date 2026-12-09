@@ -1,5 +1,6 @@
 """Match My AI Island gallery, decompose prompts into blocks, build bilingual glossary & diff notes, and upload to GAS DB."""
 
+import hashlib
 import json
 import os
 import re
@@ -15,6 +16,7 @@ SECRETS_PATH = os.path.join(BASE_DIR, "secrets.local.json")
 DATA_DIR = os.path.join(BASE_DIR, "data")
 WORKS_RAW_PATH = os.path.join(DATA_DIR, "works_raw.json")
 STUDIO_DB_PATH = os.path.join(DATA_DIR, "studio_db.json")
+PUBLIC_WHY_CACHE_PATH = os.path.join(DATA_DIR, "public_why_cache.json")
 PHASE1_REPORT_PATH = os.path.join(DATA_DIR, "phase1_report.json")
 
 LIVE_ISLAND_GAS = "https://script.google.com/macros/s/AKfycbxAt2_Sp1QsY-ajrnSA0_uyWXaYG2gdN2fJO55ktGbexB60Suj_RA9Q4V1Qj0Iih279FA/exec?action=getPortfolio"
@@ -34,7 +36,7 @@ BLOCK_RULES = [
     ("style", "濕式水彩", "Wet-on-wet Watercolor", r"濕式水彩|濕畫法|Wet-on-wet"),
     ("style", "鋼筆淡彩", "Ink & Wash / Pen Watercolor", r"鋼筆淡彩|鋼筆速寫|鋼筆線條|鋼筆素描"),
     ("style", "水墨寫意", "Chinese Ink Wash", r"水墨畫|水墨山水|現代水墨|寫意墨線|潑墨"),
-    ("style", "厚塗油畫", "Impasto Oil Painting", r"厚塗油畫|刮刀油畫|Impasto|油畫質感|油畫筆觸"),
+    ("style", "厚塗油畫", "Impasto Oil Painting", r"厚塗法?(?:油畫)?|刮刀油畫|Impasto|油畫質感|油畫筆觸"),
     ("style", "抽象表現", "Abstract Expressionism", r"抽象表現主義|現代抽象|數位抽象"),
     ("style", "微縮立體模型", "Miniature Diorama", r"微縮立體|微縮攝影|微縮模型|微縮地景|Miniature|Diorama"),
     ("style", "超現實奇幻", "Surreal Fantasy", r"超現實|Surreal|奇幻概念|奇幻風景|破框而出|撕裂捲曲"),
@@ -54,7 +56,8 @@ BLOCK_RULES = [
     ("composition", "極簡大量留白", "Negative Space", r"大量留白|極簡留白|邊緣留白|負空間|Negative\s*Space"),
     ("composition", "框架式構圖", "Framing Composition", r"框架式構圖|門戶|畫框內"),
     ("composition", "低角度仰視", "Low-Angle Shot", r"仰視|仰拍|低視角|仰角"),
-    ("composition", "微距淺景深", "Macro & Shallow DOF", r"淺景深|微距|特寫|極特寫|Close-up"),
+    ("composition", "微距淺景深", "Macro & Shallow DOF", r"淺景深|景深極淺|極淺(?:的)?景深|微距|Macro|Shallow\s*DOF|背景虛化|(?:電影|強烈|微距)景深|景深效果"),
+    ("composition", "主體特寫構圖", "Close-up Shot", r"極致特寫|極特寫|特寫|Close-up"),
     ("composition", "視覺錯位破框", "Forced Perspective / 4th Wall", r"視覺錯位|裸眼\s*3D|打破第四面牆|破框"),
     ("composition", "廣角全景", "Wide-Angle View", r"廣角|全景|俯視"),
     # palette
@@ -66,7 +69,7 @@ BLOCK_RULES = [
     ("texture", "濕畫法暈染", "Wet-on-wet Bleeding", r"濕畫法|自然暈染|邊緣.*暈染|墨色暈染"),
     ("texture", "潑墨飛白灑點", "Ink Splatter / Dry Brush", r"潑墨|飛白|飛濺|灑點|顏料滴痕"),
     ("texture", "粗糙水彩/宣紙肌理", "Cold-Press / Xuan Paper", r"水彩紙|宣紙紋理|粗紋|冷壓"),
-    ("texture", "刮刀厚塗肌理", "Palette Knife Impasto", r"刮刀|立體肌理|垂直拉絲|滴落效果"),
+    ("texture", "刮刀厚塗肌理", "Palette Knife Impasto", r"刮刀|畫刀|調色刀|立體肌理|垂直拉絲|滴落效果|油彩堆疊|雕塑般.*油彩|厚重.*筆觸"),
     ("texture", "Octane / UE5 3D 渲染", "Octane Render / UE5", r"Octane|辛烷值渲染|Unreal\s*Engine|虛幻引擎"),
     ("texture", "流體力學飛濺", "Fluid Dynamics", r"流體|液態顏料|飛濺微粒"),
 ]
@@ -242,8 +245,8 @@ def extract_blocks(work):
     mod = str(work.get("modifiedPrompt") or "")
     orig = str(work.get("originalPrompt") or "")
     why = str(work.get("whyAnalysis") or "")
-    combined = "\n".join([mod, why]) if mod else "\n".join([orig, why])
-    clauses = split_clauses(mod or orig)
+    combined = mod.strip() if mod.strip() else orig.strip()
+    clauses = split_clauses(combined)
 
     blocks = []
     seen_labels = set()
@@ -447,7 +450,7 @@ def build_glossary(works):
         for w in works:
             if w["docId"] in entry["docIds"]:
                 continue
-            hay = f"{w.get('modifiedPrompt', '')}\n{w.get('whyAnalysis', '')}"
+            hay = f"{w.get('modifiedPrompt', '')}\n{w.get('publicWhyAnalysis') or w.get('whyAnalysis', '')}"
             matched = False
             if zh_core and len(zh_core) >= 3 and zh_core in hay:
                 matched = True
@@ -506,6 +509,11 @@ def main():
     print(f"Matched {len(island_matches)} works with My AI Island gallery.")
 
     now_iso = datetime.now(timezone.utc).isoformat()
+    public_why_cache = {}
+    if os.path.exists(PUBLIC_WHY_CACHE_PATH):
+        with open(PUBLIC_WHY_CACHE_PATH, "r", encoding="utf-8") as f:
+            public_why_cache = json.load(f) or {}
+
     enrichment_items = []
     style_counter = defaultdict(int)
     winner_counter = defaultdict(int)
@@ -522,6 +530,14 @@ def main():
         diff_note = compute_diff_note(w, blocks)
         keywords = [b["label"] for b in blocks[:6]]
 
+        mod_text = str(w.get("modifiedPrompt") or "").strip()
+        prompt_hash = hashlib.sha256(mod_text.encode("utf-8")).hexdigest()
+        cached_why = public_why_cache.get(w["docId"])
+        if isinstance(cached_why, dict) and cached_why.get("promptHash") == prompt_hash and str(cached_why.get("publicWhyAnalysis") or "").strip():
+            public_why = str(cached_why["publicWhyAnalysis"]).strip()
+        else:
+            public_why = str(w.get("publicWhyAnalysis") or "").strip()
+
         w["winnerModel"] = winner
         w["islandId"] = m["id"] if m else ""
         w["islandTags"] = m.get("tag", "") if m else ""
@@ -531,6 +547,7 @@ def main():
         w["aiDiffNote"] = diff_note
         w["aiKeywordsJson"] = json.dumps(keywords, ensure_ascii=False)
         w["aiAnalyzedAt"] = now_iso
+        w["publicWhyAnalysis"] = public_why
 
         enrichment_items.append({
             "docId": w["docId"],
@@ -543,6 +560,7 @@ def main():
             "aiDiffNote": w["aiDiffNote"],
             "aiKeywordsJson": w["aiKeywordsJson"],
             "aiAnalyzedAt": w["aiAnalyzedAt"],
+            "publicWhyAnalysis": w["publicWhyAnalysis"],
         })
 
     glossary_rows = build_glossary(works)

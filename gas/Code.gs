@@ -11,7 +11,7 @@ var WORKS_HEADERS = [
   'geminiImgId', 'chatgptImgId', 'imageCount', 'winnerModel',
   'islandId', 'islandTags', 'islandViews', 'islandLikes',
   'whyAnalysis', 'glossaryJson', 'aiBlocksJson', 'aiDiffNote',
-  'aiKeywordsJson', 'aiAnalyzedAt', 'syncedAt'
+  'aiKeywordsJson', 'aiAnalyzedAt', 'syncedAt', 'publicWhyAnalysis'
 ];
 
 var GLOSSARY_HEADERS = [
@@ -772,7 +772,8 @@ function syncBatch_(start, limit, force) {
         prev ? prev[23] : '', // aiDiffNote
         prev ? prev[24] : '', // aiKeywordsJson
         prev ? prev[25] : '', // aiAnalyzedAt
-        nowIso
+        nowIso,
+        (prev && String(prev[9] || '') === String(parsed.modifiedPrompt || '')) ? (prev[27] || '') : ''
       ];
 
       if (existing) {
@@ -930,6 +931,7 @@ function saveEnrichmentBatch_(items) {
     if (item.aiDiffNote !== undefined) row[23] = item.aiDiffNote;
     if (item.aiKeywordsJson !== undefined) row[24] = item.aiKeywordsJson;
     if (item.aiAnalyzedAt !== undefined) row[25] = item.aiAnalyzedAt;
+    if (item.publicWhyAnalysis !== undefined) row[27] = item.publicWhyAnalysis;
     updated++;
   }
 
@@ -1064,7 +1066,7 @@ function getPublicLearningDbPayload_() {
       title: String(w.title || '').trim(),
       islandId: islandId,
       modifiedPrompt: String(w.modifiedPrompt || '').trim(),
-      whyAnalysis: String(w.whyAnalysis || '').trim(),
+      whyAnalysis: String(w.publicWhyAnalysis || w.whyAnalysis || '').trim(),
       docTags: String(w.docTags || '').trim(),
       islandTags: String(w.islandTags || '').trim(),
       winnerModel: winner || 'unknown',
@@ -1160,11 +1162,11 @@ function getPublicLearningDbCached_() {
   try {
     var serialized = JSON.stringify(payload);
     var totalLen = serialized.length;
-    var numChunks = Math.ceil(totalLen / PUBLIC_LEARNING_CACHE_SIZE);
+    var numChunks = Math.ceil(totalLen / PUBLIC_LEARNING_CHUNK_SIZE);
     var toPut = {};
     for (var c = 0; c < numChunks; c++) {
-      var start = c * PUBLIC_LEARNING_CACHE_SIZE;
-      toPut[PUBLIC_LEARNING_CACHE_PREFIX + c] = serialized.substring(start, start + PUBLIC_LEARNING_CACHE_SIZE);
+      var start = c * PUBLIC_LEARNING_CHUNK_SIZE;
+      toPut[PUBLIC_LEARNING_CACHE_PREFIX + c] = serialized.substring(start, start + PUBLIC_LEARNING_CHUNK_SIZE);
     }
     toPut[PUBLIC_LEARNING_CACHE_PREFIX + 'META'] = JSON.stringify({ chunks: numChunks, generatedAt: payload.generatedAt });
     cache.putAll(toPut, PUBLIC_LEARNING_CACHE_TTL);
@@ -1186,7 +1188,7 @@ var BLOCK_RULES_ = [
   ['style', '濕式水彩', 'Wet-on-wet Watercolor', /濕式水彩|濕畫法|Wet-on-wet/i],
   ['style', '鋼筆淡彩', 'Ink & Wash / Pen Watercolor', /鋼筆淡彩|鋼筆速寫|鋼筆線條|鋼筆素描/i],
   ['style', '水墨寫意', 'Chinese Ink Wash', /水墨畫|水墨山水|現代水墨|寫意墨線|潑墨/i],
-  ['style', '厚塗油畫', 'Impasto Oil Painting', /厚塗油畫|刮刀油畫|Impasto|油畫質感|油畫筆觸/i],
+  ['style', '厚塗油畫', 'Impasto Oil Painting', /厚塗法?(?:油畫)?|刮刀油畫|Impasto|油畫質感|油畫筆觸/i],
   ['style', '抽象表現', 'Abstract Expressionism', /抽象表現主義|現代抽象|數位抽象/i],
   ['style', '微縮立體模型', 'Miniature Diorama', /微縮立體|微縮攝影|微縮模型|微縮地景|Miniature|Diorama/i],
   ['style', '超現實奇幻', 'Surreal Fantasy', /超現實|Surreal|奇幻概念|奇幻風景|破框而出|撕裂捲曲/i],
@@ -1204,7 +1206,8 @@ var BLOCK_RULES_ = [
   ['composition', '極簡大量留白', 'Negative Space', /大量留白|極簡留白|邊緣留白|負空間|Negative\s*Space/i],
   ['composition', '框架式構圖', 'Framing Composition', /框架式構圖|門戶|畫框內/i],
   ['composition', '低角度仰視', 'Low-Angle Shot', /仰視|仰拍|低視角|仰角/i],
-  ['composition', '微距淺景深', 'Macro & Shallow DOF', /淺景深|微距|特寫|極特寫|Close-up/i],
+  ['composition', '微距淺景深', 'Macro & Shallow DOF', /淺景深|景深極淺|極淺(?:的)?景深|微距|Macro|Shallow\s*DOF|背景虛化|(?:電影|強烈|微距)景深|景深效果/i],
+  ['composition', '主體特寫構圖', 'Close-up Shot', /極致特寫|極特寫|特寫|Close-up/i],
   ['composition', '視覺錯位破框', 'Forced Perspective / 4th Wall', /視覺錯位|裸眼\s*3D|打破第四面牆|破框/i],
   ['composition', '廣角全景', 'Wide-Angle View', /廣角|全景|俯視/i],
   ['palette', '靛藍與金黃撞色', 'Indigo & Gold', /靛藍|靛青.*金|深青藍.*琥珀金|深鈷藍/i],
@@ -1214,7 +1217,7 @@ var BLOCK_RULES_ = [
   ['texture', '濕畫法暈染', 'Wet-on-wet Bleeding', /濕畫法|自然暈染|邊緣.*暈染|墨色暈染/i],
   ['texture', '潑墨飛白灑點', 'Ink Splatter / Dry Brush', /潑墨|飛白|飛濺|灑點|顏料滴痕/i],
   ['texture', '粗糙水彩/宣紙肌理', 'Cold-Press / Xuan Paper', /水彩紙|宣紙紋理|粗紋|冷壓/i],
-  ['texture', '刮刀厚塗肌理', 'Palette Knife Impasto', /刮刀|立體肌理|垂直拉絲|滴落效果/i],
+  ['texture', '刮刀厚塗肌理', 'Palette Knife Impasto', /刮刀|畫刀|調色刀|立體肌理|垂直拉絲|滴落效果|油彩堆疊|雕塑般.*油彩|厚重.*筆觸/i],
   ['texture', 'Octane / UE5 3D 渲染', 'Octane Render / UE5', /Octane|辛烷值渲染|Unreal\s*Engine|虛幻引擎/i],
   ['texture', '流體力學飛濺', 'Fluid Dynamics', /流體|液態顏料|飛濺微粒/i]
 ];
@@ -1403,8 +1406,8 @@ function extractBlocks_(work) {
   var mod = String(work.modifiedPrompt || '');
   var orig = String(work.originalPrompt || '');
   var why = String(work.whyAnalysis || '');
-  var combined = mod ? (mod + '\n' + why) : (orig + '\n' + why);
-  var clauses = splitClauses_(mod || orig);
+  var combined = mod.trim() ? mod : orig;
+  var clauses = splitClauses_(combined);
 
   var blocks = [];
   var seen = {};
@@ -1634,7 +1637,7 @@ function buildGlossary_(works) {
     for (var wIdx = 0; wIdx < works.length; wIdx++) {
       var wk = works[wIdx];
       if (entry.docIdSet[wk.docId]) continue;
-      var hay = String(wk.modifiedPrompt || '') + '\n' + String(wk.whyAnalysis || '');
+      var hay = String(wk.modifiedPrompt || '') + '\n' + String(wk.publicWhyAnalysis || wk.whyAnalysis || '');
       var hit = false;
       if (zhCore && zhCore.length >= 3 && hay.indexOf(zhCore) !== -1) {
         hit = true;
@@ -1750,7 +1753,8 @@ function runCloudIncrementalSync_(maxNewPerCall, reanalyze) {
         prev ? prev[23] : '',
         prev ? prev[24] : '',
         prev ? prev[25] : '',
-        nowIso
+        nowIso,
+        (prev && String(prev[9] || '') === String(parsed.modifiedPrompt || '')) ? (prev[27] || '') : ''
       ];
       if (prevObj) {
         worksSheet.getRange(prevObj.rowNumber, 1, 1, WORKS_HEADERS.length).setValues([rowOut]);
